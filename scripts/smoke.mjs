@@ -606,6 +606,66 @@ async function run({ baseUrl, devtoolsPort }) {
     `)
   );
 
+  // -- wide desktop --------------------------------------------------------
+  console.log("\nWide desktop (1600x1000)");
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false,
+  });
+  await sleep(250);
+
+  const wide = await cdp.eval(`
+    const box = (sel) => document.querySelector(sel).getBoundingClientRect();
+    return {
+      app: Math.round(box(".app").width),
+      viewport: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      noteWidth: Math.round(box(".note-fields textarea").width),
+      fieldColumns: getComputedStyle(document.querySelector(".note-fields"))
+        .gridTemplateColumns.split(" ").filter(c => parseFloat(c) > 1).length,
+      clockRight: Math.round(box(".timer-ring").right),
+      controlsLeft: Math.round(box(".timer-controls").left),
+      startWidth: Math.round(box('[data-action="start-pause"]').width),
+    };
+  `);
+
+  report.check(
+    "the shell uses the extra width",
+    wide.app > 1300,
+    `app is ${wide.app}px wide in a ${wide.viewport}px viewport`
+  );
+  report.check(
+    "the page still does not scroll sideways",
+    wide.scrollWidth <= wide.viewport + 1,
+    `scrollWidth ${wide.scrollWidth} vs viewport ${wide.viewport}`
+  );
+  report.equal(
+    "the note fields sit side by side",
+    wide.fieldColumns,
+    2
+  );
+  // The point of the extra width is seeing more text, not reading longer
+  // lines: too wide and the notes become harder to scan, not easier.
+  report.check(
+    "a note field is roomy but still readable",
+    wide.noteWidth >= 380 && wide.noteWidth <= 900,
+    `note textarea is ${wide.noteWidth}px`
+  );
+  report.check(
+    "the timer controls moved beside the clock",
+    wide.controlsLeft > wide.clockRight,
+    `clock ends at ${wide.clockRight}px, controls start at ${wide.controlsLeft}px`
+  );
+  report.check(
+    "the start button did not stretch across the card",
+    wide.startWidth < 400,
+    `start button is ${wide.startWidth}px wide`
+  );
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 1180, height: 900, deviceScaleFactor: 1, mobile: false,
+  });
+  await sleep(150);
+
   // -- dark mode -----------------------------------------------------------
   console.log("\nDark mode");
   await cdp.send("Emulation.setEmulatedMedia", {

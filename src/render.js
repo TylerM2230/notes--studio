@@ -435,8 +435,13 @@ export function renderNotes(refs, state) {
 
   const fields = visibleNoteFields(state.settings);
 
+  // Wrapped so the fields can become a grid on a wide screen: side by side,
+  // Warm Up and Main Activity are both visible without scrolling, and neither
+  // turns into a 140-character line.
+  const fieldList = el("div", { class: "note-fields" });
+
   for (const field of fields) {
-    root.appendChild(el("div", { class: "note-field" },
+    fieldList.appendChild(el("div", { class: "note-field" },
       el("div", { class: "note-field-head" },
         el("label", { class: "note-label", for: `note-${field.id}` }, field.label),
         el("button", {
@@ -454,6 +459,8 @@ export function renderNotes(refs, state) {
       }),
     ));
   }
+
+  root.appendChild(fieldList);
 }
 
 // --- settings --------------------------------------------------------------

@@ -337,6 +337,20 @@ input[type="number"] {
   align-items: start;
 }
 
+/* --- desktop width ---------------------------------------------------------- */
+
+/* Below 1160px the shell is a fixed 1080px; above it, the shell grows with the
+   viewport up to a cap. Note that a wider shell is not by itself an
+   improvement: a textarea as wide as the screen is worse to read, not better.
+   The layout rules that follow spend the extra width on more visible content
+   rather than on longer lines. */
+@media (min-width: 1160px) {
+  .app {
+    max-width: min(1760px, calc(100vw - 80px));
+    padding: 0;
+  }
+}
+
 /* --- scenery --------------------------------------------------------------- */
 
 /* Decorative stickers that frame the page without taking space from the work. */
@@ -1675,6 +1689,113 @@ input[type="number"] {
 }
 
 /* --- reduced motion -------------------------------------------------------- */
+
+/* --- wide desktop ------------------------------------------------------------ */
+
+/* The extra width is spent on showing more, not on longer lines. The timer
+   becomes three columns so the controls sit beside the clock instead of under
+   it, and the note fields sit side by side so Warm Up and Main Activity are
+   both visible without scrolling. */
+
+@media (min-width: 1100px) {
+  .timer {
+    gap: 32px;
+  }
+
+  .timer-ring {
+    width: 196px;
+    height: 196px;
+  }
+
+  .timer-remaining {
+    font-size: 2.6rem;
+  }
+
+  /* The controls sit inside `.timer-detail`, so the columns belong here rather
+     than on `.timer`: phase chips and progress on the left, controls on the
+     right spanning both rows. The `auto` column sizes to the button, so it
+     does not stretch across the card. */
+  .timer-detail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 16px 24px;
+  }
+
+  .phase-chips {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .progress-row {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .timer-controls {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .timer-controls .btn {
+    min-width: 168px;
+  }
+}
+
+@media (min-width: 1400px) {
+  .workspace {
+    grid-template-columns: minmax(300px, 400px) 1fr;
+    gap: 24px;
+  }
+
+  .app-main {
+    gap: 24px;
+  }
+
+  /* auto-fit means this degrades to one column on its own when the notes card
+     is narrow, and an odd field simply sits alone on the last row. */
+  .note-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+    gap: 20px;
+    align-items: start;
+  }
+
+  .note-field + .note-field {
+    margin-top: 0;
+  }
+
+  /* Larger, taller fields: the point of the extra room is to see more of what
+     you wrote without scrolling. 17px on a ~520px column keeps a comfortable
+     line length while making the writing itself the largest thing on screen. */
+  .textarea {
+    min-height: 190px;
+    font-size: 17px;
+  }
+
+  .card {
+    padding: 20px;
+  }
+
+  .app-title {
+    font-size: 1.3rem;
+  }
+
+  /* Sprites are sized by CSS width here; the SVG viewBox keeps the aspect. */
+  .scenery .sprite {
+    width: 78px;
+    height: auto;
+  }
+}
+
+@media (min-width: 1700px) {
+  .textarea {
+    min-height: 220px;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *,

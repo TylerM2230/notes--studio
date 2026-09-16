@@ -15,6 +15,7 @@ Everything runs in the browser on your device. No account, no server, no build s
 - **Export** — copy Markdown, or download `.md` / `.json` backups.
 - **Local-first & offline** — a service worker caches the app shell so it works offline after the first visit; installable via "Add to Home Screen".
 - **Mobile** — responsive layout with 44px touch targets, safe on a phone at the desk.
+- **Desktop** — the shell widens with the screen up to 1760px. On a large display the timer splits into clock / phases / controls, and Warm Up and Main Activity sit side by side so both are visible without scrolling.
 - **Feels alive** — a pixel-sticker interface with press-and-release buttons, a colour-coded phase timer, a heart health-bar for progress, and confetti when the lesson is up. The timer ring and progress bar are interpolated per animation frame, so they glide instead of ticking.
 
 ## Getting started
