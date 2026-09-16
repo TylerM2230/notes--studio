@@ -1,3 +1,11 @@
 .claude
 # *.md
 !README.md
+
+# Dependencies (the app itself has none; tests use only Node's built-ins)
+node_modules/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log

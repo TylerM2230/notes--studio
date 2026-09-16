@@ -1,119 +1,112 @@
-# Teaching Notes Studio
+# Lesson Notes
 
-A web application for educators to write and organize student observation notes. You can batch multiple students and export all notes to your clipboard for pasting into other documents.
+A focused, local-first assistant for instructors teaching **1-hour coding lessons**. Load your students for the day, keep the lesson on track with a visual timer, and capture per-student observation notes (Warm Up and Main Activity) by typing or by voice — then export everything at the end.
 
-## Getting Started
+Everything runs in the browser on your device. No account, no server, no build step.
 
-### Option 1: Run Locally (Recommended)
+## Features
 
-1. **Download or clone this project**
+- **Students for the day** — add names one at a time, or paste a whole class list (one per line, or comma/semicolon separated).
+- **Visual timer** — a 60-minute countdown split into Warm Up / Main Activity / Wrap-up phases, with a progress ring and a low-time warning. Phase durations are configurable.
+- **Focused notes** — two clearly separated areas per student: **Warm Up** and **Main Activity** (plus an optional **Closing** field you can enable in Settings).
+- **Speech-to-text** — transcribe into any notes field:
+  - **Whisper (local)** — recommended. Runs fully on-device with punctuation; the model (~75 MB) downloads once and is then cached.
+  - **Browser (online)** — zero download, but audio is processed by a third-party speech service and is less accurate.
+- **Export** — copy Markdown, or download `.md` / `.json` backups.
+- **Local-first & offline** — a service worker caches the app shell so it works offline after the first visit; installable via "Add to Home Screen".
+- **Mobile** — responsive layout with 44px touch targets, safe on a phone at the desk.
 
-   ```bash
-   git clone <repository-url>
-   cd notes-studio
-   ```
+## Getting started
 
-2. **Start a web server** (required for full functionality)
+The app uses ES modules, so it needs a local web server (not `file://`).
 
-   ```bash
-   # If you have Python 3:
-   python3 -m http.server 8000
-
-   # If you have Node.js:
-   npx serve .
-
-   # If you have PHP:
-   php -S localhost:8000
-   ```
-
-3. **Open in your browser**
-   ```
-   http://localhost:8000
-   ```
-
-### Option 2: Just Open the File
-
-You can double-click `index.html` to open it directly in your browser, but some features (like autocomplete data) won't work without a web server.
-
-### Option 3: Online
-
-You can also visit the Github Pages Site
-
-## How to Use
-
-### Basic Workflow
-
-1. Enter a student's name in the top text field
-2. Write your observation notes in the editor below
-3. Click "Add to Batch" or press `Ctrl+Enter`
-4. Repeat for more students
-5. Click "Export Batch" or press `Ctrl+E` to copy all notes to your clipboard
-6. Paste into your gradebook, LMS, or wherever you keep records
-
-### Using Templates
-
-- Click any template button to insert common observation phrases
-- Use `Ctrl+Space` to trigger autocomplete while typing
-- Press `Ctrl+←` or `Ctrl+→` to cycle through template categories
-
-### Themes
-
-Use the theme dropdown in the top-right corner to change colors. All 6 themes will update the entire interface including the editor.
-
-## Available Themes
-
-Six color themes are available:
-
-- **Dark Orange** (Default): Orange highlights on dark background
-- **Solarized Dark**: Blue tones
-- **Monokai**: Green and pink highlights
-- **Dracula**: Purple and pink
-- **Nord**: Blue and cyan
-- **GitHub Dark**: Blue theme
-
-When you change themes, the editor colors and all interface elements update to match.
-
-## Template Categories
-
-Eight types of observation templates are included:
-
-1. **Engagement** - Student participation and motivation
-2. **Problem Solving** - How students approach challenges
-3. **Technical Progress** - Skills and concept understanding
-4. **Challenging Behaviors** - Areas that need support
-5. **Avoidance Patterns** - When students resist tasks
-6. **Disruptive Behaviors** - Classroom management notes
-7. **Critical Thinking** - Advanced reasoning
-8. **Social Emotional** - Collaboration and self-regulation
-
-## Keyboard Shortcuts
-
-- `Ctrl+Enter` - Add student to batch
-- `Ctrl+E` - Export batch to clipboard
-- `Ctrl+R` - Clear batch
-- `Ctrl+Space` - Show autocomplete suggestions
-- `Ctrl+←/→` - Switch template categories
-- `Enter` in name field - Jump to editor
-
-## File Structure
-
-```
-├── index.html              # Main file to open
-├── src/app.js              # Main application code
-├── src/data/               # Templates and autocomplete data
-├── assets/styles.css       # Styling and themes
-├── config/                 # Editor configuration
-└── scraped_notes.json      # Sample autocomplete data
+```bash
+# From the project root:
+python3 -m http.server 8000
+# or, if you have Node:
+npx serve .
 ```
 
-## Technical Requirements
+Then open <http://localhost:8000>.
 
-- Works in Chrome, Firefox, Safari, Edge (recent versions)
-- Uses React, Monaco Editor (VS Code's editor), and Tailwind CSS
-- No installation needed - everything loads from CDN
-- Best experience with a web server, but will work by opening the HTML file
-- HTTPS gives better clipboard functionality
+There is no build step and nothing to install. The only external resource is the transformers.js module and the Whisper model, loaded lazily when you first use voice input.
 
-## Privacy
+> **Microphone access requires a secure context.** `localhost` counts as secure; a plain `http://` address on your LAN does not. To test voice on a phone, deploy to GitHub Pages (HTTPS) or use a local HTTPS tunnel.
 
-Your student data never leaves your browser. Nothing is sent to any server or stored anywhere except your local session.
+## Using it during a lesson
+
+1. Paste your class list into the **Students** box and press **Add** (or `Enter`).
+2. Tap a student to open their notes.
+3. Start the timer. The active phase is highlighted, and the low-time warning appears in the last five minutes.
+4. Type or use **Record** to capture Warm Up and Main Activity notes for each student.
+5. Mark students **done** with the circle to the left of their name.
+6. **Export** at the end to copy Markdown or download a backup.
+
+## Data & privacy
+
+All data lives in your browser's `localStorage`. Nothing is sent to a server. Student notes, the roster, and settings are saved automatically and survive a reload. Voice audio is processed locally when using Whisper; only the "Browser (online)" voice option sends audio to a vendor.
+
+Export a `.json` backup if you need to move a session to another device — there is no sync.
+
+## Deployment
+
+The app is plain static files, so any static host works. This repository ships a GitHub Actions workflow that publishes to **GitHub Pages**.
+
+One-time setup: **Settings → Pages → Build and deployment → Source: GitHub Actions**. After that, every push to `main` runs the tests and deploys to:
+
+```
+https://<user>.github.io/notes-studio/
+```
+
+Every path in the app is relative, so it works from a subdirectory without configuration (there is a test asserting this).
+
+### Any other static host
+
+Upload these files and directories, preserving the layout:
+
+```
+index.html  manifest.webmanifest  sw.js  assets/  src/
+```
+
+The `.github/`, `tests/`, and `scripts/` directories are development-only and do not need to be served.
+
+## File structure
+
+```
+├── index.html            # entry point
+├── manifest.webmanifest  # PWA manifest
+├── sw.js                 # service worker (offline app shell)
+├── assets/
+│   ├── styles.css        # styling (light/dark via prefers-color-scheme)
+│   └── icon.svg
+├── src/
+│   ├── main.js           # bootstrap + event wiring
+│   ├── store.js          # state, persistence, domain actions
+│   ├── timer.js          # phase math + timer controller
+│   ├── speech.js         # Whisper + Web Speech backends
+│   ├── export.js         # Markdown/JSON export + clipboard
+│   ├── render.js         # DOM construction (region-scoped)
+│   ├── fields.js         # the shared note-field definition
+│   └── dom.js            # small DOM + SVG-icon helpers
+├── tests/                # unit + integrity tests (node:test)
+└── scripts/smoke.mjs     # end-to-end browser smoke test
+```
+
+## Development
+
+```bash
+npm test          # unit + integrity tests (no dependencies, no install)
+npm run test:smoke  # end-to-end test in headless Chrome
+npm run verify    # both
+```
+
+`npm test` uses Node's built-in test runner and covers the store, timer math, export formatting, the audio helpers, and the static integrity of the shipped files (every referenced asset exists, every module is in the service-worker cache list, no root-absolute paths).
+
+`npm run test:smoke` serves the app and drives it in headless Chrome: it checks the settings dialog is closed on load, that the stylesheet applies, the timer runs, notes persist, the mobile layout does not overflow, and dark mode follows the OS. It skips with a message if Chrome is not installed; add `--require` to fail instead. Point it at a specific browser with `CHROME=/path/to/chrome`.
+
+### Manual checks
+
+Desktop Chrome and mobile Safari/Chrome are the primary targets. The paths that only a real device can confirm:
+
+- Recording with Whisper on iOS Safari (MediaRecorder output format differs).
+- The first-run model download over a slow connection.

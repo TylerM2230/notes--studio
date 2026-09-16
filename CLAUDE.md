@@ -1,115 +1,78 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working in this repository.
 
 ## Project Overview
 
-Teaching Notes Studio is a browser-based React application for educators to create, manage, and batch-process student observation notes. The app uses CDN-delivered dependencies and runs entirely in the browser without a build process.
+Lesson Notes is a local-first, browser-based assistant for instructors teaching 1-hour coding lessons. It provides a day roster, a three-phase visual timer, per-student observation notes (Warm Up / Main Activity), optional speech-to-text, and export. There is no build step and no framework — it is a plain ES-module app served from static files.
 
 ## Development Setup
 
-No build process required - this is a static web application:
+No build or install required:
 
-1. Open `index.html` directly in a web browser
+```bash
+python3 -m http.server 8000   # then open http://localhost:8000
+```
+
+ES modules require a web server (they do not work over `file://`). `node --check` works on every `.js` file because `package.json` sets `"type": "module"`.
 
 ## Architecture
 
-### Core Components
+### Modules (`src/`)
 
-- **Single-page React app** (`src/app.js`) - Complete application logic in one file
-- **CDN dependencies** - React, Monaco Editor, Tailwind CSS, Font Awesome loaded via CDN
-- **Template system** (`src/data/templates.js`) - Observation templates organized by category
-- **Enhanced autocomplete system** - Multiple files in `src/data/` providing intelligent suggestions
+- **`main.js`** — bootstrap and event wiring. Thin by design: it mounts the shell, subscribes to the store, and delegates DOM events via `data-action` attributes.
+- **`store.js`** — single source of truth plus `localStorage` persistence and all domain actions (roster, notes, settings, timer configuration). Every `update()` emits to subscribers and schedules a debounced save. Saved data is untrusted and normalized on load.
+- **`timer.js`** — phase math and a wall-clock timer controller. Time derives from `Date.now()` (not tick counting), so it stays accurate when the tab is backgrounded.
+- **`speech.js`** — speech-to-text with two backends: local Whisper (`transformers.js` + `onnx-community/whisper-base.en`) and the browser's Web Speech API. Whisper requires 16 kHz mono `Float32Array` audio; the resampling helpers are exported for tests.
+- **`export.js`** — Markdown/JSON assembly, clipboard copy, and file download.
+- **`render.js`** — all DOM construction, split into region-scoped renderers (`renderTimer`, `renderRoster`, `renderNotes`, `renderSettings`) plus `rosterSignature`, the cheap key used to decide whether the roster needs rebuilding.
+- **`fields.js`** — the single definition of the note fields (id, label, placeholder, gating setting) shared by the store, renderer, and controller.
+- **`dom.js`** — `el()` element factory and inline SVG line icons.
 
-### File Structure
+### Key design rules
 
+- **Region-scoped rendering.** A region is rebuilt only when what it displays changes. The notes textareas are rebuilt only when the active student or the visible field set changes — never on a keystroke or a timer tick — and the roster is rebuilt only when `rosterSignature` changes, which keeps focus and cursor position intact.
+- **Single source of truth.** The store owns state; components never hold parallel copies. The timer's `elapsedMs` is committed only on pause/reset/finish, while `startedAt` + `tickAt` drive live rendering during a run.
+- **Local-first.** No runtime CDN for the UI. The only external resource is transformers.js and the Whisper model, loaded lazily on first voice use and cached (transformers.js caches model weights itself).
+- **Host-agnostic paths.** Every path is relative so the app works from a GitHub Pages subdirectory. `assets.test.js` fails the build on a root-absolute reference.
+- **The `hidden` attribute must win.** `styles.css` declares `[hidden] { display: none !important }`. Without it, class rules that set `display` (such as `.modal { display: flex }`) outrank the user agent's `[hidden]` rule and dialogs stay visible on every load.
+
+## State shape
+
+```js
+{
+  students: [{ id, name, warmUp, mainActivity, closing, done, updatedAt }],
+  activeStudentId: string | null,
+  timer: {
+    phases: [{ id, label, seconds }],
+    running, elapsedMs, startedAt, tickAt
+  },
+  settings: { sttMode: "whisper" | "webspeech" | "off", showClosing: bool }
+}
 ```
-├── index.html              # Main entry point with CDN links
-├── src/
-│   ├── app.js              # Complete React application (1000+ lines)
-│   └── data/
-│       ├── templates.js    # Observation templates and constants
-│       ├── data-loader.js  # Enhanced data loading system
-│       ├── suggestion-engine.js  # Intelligent suggestion engine
-│       ├── monaco-integration.js # Monaco editor autocomplete
-│       └── notes-analyzer.js     # Note analysis utilities
-├── config/
-│   ├── monaco-config.js    # Monaco Editor CDN configuration
-│   └── app-config.js       # Error handling and environment setup
-├── assets/
-│   └── styles.css          # Custom CSS overrides and Monaco theming
-└── scraped_notes.json      # Sample data for autocomplete system
-```
 
-### Key Features
+Timer phases default to Warm Up 10:00, Main Activity 40:00, Wrap-up 10:00.
 
-- **Monaco Editor integration** with fallback to textarea
-- **Template library** with 8 categories of observation templates
-- **Batch processing** - collect multiple student notes and export to clipboard
-- **Enhanced autocomplete** - context-aware suggestions based on educational data
-- **Real-time statistics** - word count, concept tracking
-- **Keyboard shortcuts** - Ctrl+Enter (add), Ctrl+E (export), Ctrl+R (clear), Ctrl+←/→ (cycle templates)
+## Styling
 
-## Working with Templates
-
-Template categories are defined in `OBSERVATION_TEMPLATES` object:
-
-- `engagement` - Student participation and motivation
-- `problemSolving` - Analytical and debugging skills
-- `technicalProgress` - Programming concept mastery
-- `challengingBehaviors` - Areas needing attention
-- `avoidancePatterns` - Resistance to difficult tasks
-- `disruptiveBehaviors` - Classroom management notes
-- `criticalThinking` - Advanced reasoning skills
-- `socialEmotional` - Collaboration and emotional regulation
-
-## Monaco Editor Configuration
-
-The app uses Monaco Editor with:
-
-- Dark theme (`vs-dark`)
-- Markdown language mode
-- Custom completion providers for educational templates
-- Fallback to enhanced textarea if Monaco fails to load
-- Custom styling with Courier New font family
-
-## State Management
-
-All state managed with React hooks in the main component:
-
-- `students` - Array of completed student observations
-- `currentStudent` - Current student name being edited
-- `currentNotes` - Current observation notes
-- `activeTemplateTab` - Currently selected template category
-- Monaco editor instance managed via `useRef`
-
-## Styling System
-
-- **Tailwind CSS** via CDN for utility classes
-- **Custom CSS** in `assets/styles.css` for Monaco theming and overrides
-- **Color scheme** - Dark blue theme (#1a2332) with orange accents (#ff6b35)
-- **Responsive design** with grid layouts
-
-## Data Flow
-
-1. User enters student name and writes observations using Monaco editor
-2. Templates can be inserted via click or autocomplete
-3. Student added to batch with `addToBatch()`
-4. Batch exported to clipboard with `processBatch()` in LLM-friendly format
-5. Enhanced autocomplete suggests context-appropriate phrases from `scraped_notes.json`
-
-## Error Handling
-
-- Monaco Editor loading with multiple fallback strategies
-- Console warning suppression for CDN usage (`config/app-config.js`)
-- Graceful degradation to textarea if Monaco unavailable
-- Enhanced autocomplete fallback to basic templates if data loading fails
+`assets/styles.css` uses a restrained monochrome palette with a single accent and functional state colors (done = green, recording/low-time = red/amber). Light/dark is chosen from `prefers-color-scheme` via a `data-theme` attribute set in `index.html`. Deliberately avoided: gradients, glassmorphism, glow effects, and decorative animation.
 
 ## Testing
 
-No formal test framework - test by opening `index.html` in browser and verifying:
+Two layers, both dependency-free (`node:test` plus a raw DevTools-protocol client):
 
-- Monaco Editor loads and provides autocomplete
-- Template insertion works via buttons and shortcuts
-- Batch processing exports properly formatted text to clipboard
-- All keyboard shortcuts function correctly
+```bash
+npm test              # unit + static integrity tests
+npm run test:smoke    # end-to-end test in headless Chrome (skips if absent)
+npm run verify        # both
+```
+
+**Unit tests (`tests/`).** `store.test.js` and `store-restore.test.js` cover roster/notes/settings actions and the normalization of untrusted saved data; `timer.test.js` uses the runner's fake clock; `export.test.js`, `fields.test.js`, and `speech.test.js` cover formatting and the pure audio helpers. `store-restore.test.js` re-imports the store with a cache-busting query so each case gets a fresh module instance — state is captured at import time.
+
+**Integrity tests (`tests/assets.test.js`).** These read the shipped files and assert the invariants that otherwise only surface at runtime: every file referenced by `index.html` exists, every module is listed in the service-worker cache, no path is root-absolute, the manifest is valid, every `.js` file parses, and `styles.css` keeps its `[hidden]` override.
+
+**Smoke test (`scripts/smoke.mjs`).** Serves the app, launches headless Chrome, connects over CDP, and drives the real UI: styling applied, the settings dialog closed on load, timer countdown, roster/notes/persistence, focus handling, mobile layout at 390×844, dark mode, and service-worker registration.
+
+When adding a module, remember to add it to `sw.js` `ASSETS` — a test enforces this.
+
+Manual checks that need real hardware: recording with Whisper on iOS Safari, and the first-run model download over a slow connection.

@@ -1,0 +1,619 @@
+// scripts/smoke.mjs
+// End-to-end smoke test: serves the app, drives it in headless Chrome over the
+// DevTools protocol, and asserts the behaviours that only exist in a browser —
+// the CSS cascade, service-worker registration, focus handling, and the wiring
+// between DOM events and the store.
+//
+//   node scripts/smoke.mjs            # skips cleanly if Chrome is not installed
+//   node scripts/smoke.mjs --require  # fails instead of skipping (for CI)
+//   CHROME=/path/to/chrome node scripts/smoke.mjs
+//
+// No dependencies: Node's built-in http server and WebSocket client.
+
+import { createServer } from "node:http";
+import { readFile, mkdtemp, rm, readFile as readFileAsync } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { spawn, execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { extname, join, normalize, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { dirname } from "node:path";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+};
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME,
+  "google-chrome",
+  "google-chrome-stable",
+  "chromium",
+  "chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+].filter(Boolean);
+
+// --- static server ---------------------------------------------------------
+
+function startServer() {
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    let pathname = decodeURIComponent(url.pathname);
+    if (pathname.endsWith("/")) pathname += "index.html";
+
+    const filePath = join(root, normalize(pathname).replace(/^(\.\.[/\\])+/, ""));
+    if (!filePath.startsWith(root)) {
+      res.writeHead(403).end("Forbidden");
+      return;
+    }
+    try {
+      const body = await readFile(filePath);
+      res.writeHead(200, {
+        "Content-Type": MIME[extname(filePath)] || "application/octet-stream",
+        "Cache-Control": "no-store",
+      });
+      res.end(body);
+    } catch {
+      res.writeHead(404, { "Content-Type": "text/plain" }).end("Not found");
+    }
+  });
+
+  return new Promise((resolvePromise) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolvePromise({ server, port: server.address().port });
+    });
+  });
+}
+
+// --- chrome ----------------------------------------------------------------
+
+function findChrome() {
+  for (const candidate of CHROME_CANDIDATES) {
+    if (candidate.includes("/")) {
+      if (existsSync(candidate)) return candidate;
+      continue;
+    }
+    try {
+      const found = execFileSync("which", [candidate], {
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+        .toString()
+        .trim();
+      if (found) return found;
+    } catch {
+      // not on PATH; try the next candidate
+    }
+  }
+  return null;
+}
+
+async function launchChrome(binary) {
+  const profile = await mkdtemp(join(tmpdir(), "lesson-notes-smoke-"));
+  const child = spawn(
+    binary,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      "about:blank",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] }
+  );
+
+  const portFile = join(profile, "DevToolsActivePort");
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if (existsSync(portFile)) {
+      const [port] = (await readFileAsync(portFile, "utf8")).split("\n");
+      if (port) return { child, profile, port: Number(port) };
+    }
+    await sleep(100);
+  }
+  child.kill();
+  throw new Error("Chrome did not expose a DevTools port in time");
+}
+
+// --- minimal CDP client ----------------------------------------------------
+
+class Cdp {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 0;
+    this.pending = new Map();
+    this.listeners = new Map();
+    ws.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (message.id !== undefined) {
+        const pending = this.pending.get(message.id);
+        if (!pending) return;
+        this.pending.delete(message.id);
+        if (message.error) pending.reject(new Error(message.error.message));
+        else pending.resolve(message.result);
+        return;
+      }
+      for (const listener of this.listeners.get(message.method) || []) {
+        listener(message.params);
+      }
+    });
+  }
+
+  send(method, params = {}) {
+    const id = ++this.nextId;
+    return new Promise((resolvePromise, reject) => {
+      this.pending.set(id, { resolve: resolvePromise, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  on(method, listener) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(listener);
+  }
+
+  // Evaluates an expression in the page and returns its value. Wrapped in an
+  // async IIFE so awaited expressions (dynamic imports) work.
+  async eval(expression) {
+    const result = await this.send("Runtime.evaluate", {
+      expression: `(async () => { ${expression} })()`,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (result.exceptionDetails) {
+      throw new Error(
+        result.exceptionDetails.exception?.description || result.exceptionDetails.text
+      );
+    }
+    return result.result.value;
+  }
+
+  async waitFor(expression, label, timeoutMs = 10_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.eval(`return Boolean(${expression});`)) return;
+      await sleep(50);
+    }
+    throw new Error(`timed out waiting for ${label}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// --- assertions ------------------------------------------------------------
+
+class Report {
+  constructor() {
+    this.failures = [];
+    this.passed = 0;
+  }
+
+  check(name, condition, detail = "") {
+    if (condition) {
+      this.passed++;
+      console.log(`  \u001b[32m✔\u001b[0m ${name}`);
+    } else {
+      this.failures.push(`${name}${detail ? ` — ${detail}` : ""}`);
+      console.log(`  \u001b[31m✖\u001b[0m ${name}${detail ? ` — ${detail}` : ""}`);
+    }
+  }
+
+  equal(name, actual, expected) {
+    this.check(name, actual === expected, `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+// --- the actual test run ---------------------------------------------------
+
+async function run({ baseUrl, devtoolsPort }) {
+  const report = new Report();
+  const consoleErrors = [];
+
+  const targets = await (await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`)).json();
+  const page = targets.find((t) => t.type === "page");
+  if (!page) throw new Error("no page target available");
+
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolvePromise, reject) => {
+    ws.addEventListener("open", resolvePromise, { once: true });
+    ws.addEventListener("error", reject, { once: true });
+  });
+
+  const cdp = new Cdp(ws);
+  cdp.on("Runtime.exceptionThrown", (params) => {
+    consoleErrors.push(params.exceptionDetails?.exception?.description || "uncaught exception");
+  });
+  cdp.on("Runtime.consoleAPICalled", (params) => {
+    if (params.type === "error") {
+      consoleErrors.push(params.args.map((a) => a.value ?? a.description).join(" "));
+    }
+  });
+
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Page.navigate", { url: baseUrl });
+  await cdp.waitFor("document.readyState === 'complete'", "page load");
+  await cdp.waitFor("document.querySelector('#app .app')", "the app to mount");
+  await sleep(300); // let the first store notification settle
+
+  // -- shell ---------------------------------------------------------------
+  console.log("\nShell");
+  report.equal(
+    "the header shows the app name",
+    await cdp.eval("return document.querySelector('.app-title').textContent;"),
+    "Lesson Notes"
+  );
+  report.check(
+    "the stylesheet is applied",
+    (await cdp.eval("return getComputedStyle(document.body).backgroundColor;")) === "rgb(246, 245, 242)",
+    await cdp.eval("return getComputedStyle(document.body).backgroundColor;")
+  );
+  report.check(
+    "the stylesheet was fetched, not blocked",
+    await cdp.eval(
+      "return [...document.styleSheets].some(s => (s.href || '').includes('styles.css') && s.cssRules.length > 0);"
+    )
+  );
+
+  // -- the reported bug ----------------------------------------------------
+  console.log("\nSettings dialog is closed on load");
+  report.equal(
+    "the settings dialog is hidden",
+    await cdp.eval("return document.querySelector('#settings-modal').hidden;"),
+    true
+  );
+  report.equal(
+    "the settings dialog is not rendered",
+    await cdp.eval("return getComputedStyle(document.querySelector('#settings-modal')).display;"),
+    "none"
+  );
+  report.equal(
+    "the export menu is not rendered",
+    await cdp.eval("return getComputedStyle(document.querySelector('[data-menu=\"export\"]')).display;"),
+    "none"
+  );
+
+  // -- timer ---------------------------------------------------------------
+  console.log("\nTimer");
+  report.equal(
+    "the timer starts at the full lesson length",
+    await cdp.eval("return document.querySelector('.timer-remaining').textContent;"),
+    "60:00"
+  );
+  await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').click();");
+  await sleep(700);
+  const remaining = await cdp.eval("return document.querySelector('.timer-remaining').textContent;");
+  report.check("the timer counts down once started", remaining !== "60:00", `still ${remaining}`);
+  report.equal(
+    "the start button becomes a pause button",
+    await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').textContent.trim();"),
+    "Pause"
+  );
+  await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').click();");
+  await cdp.eval("return document.querySelector('[data-action=\"reset\"]').click();");
+  report.equal(
+    "reset restores the full lesson length",
+    await cdp.eval("return document.querySelector('.timer-remaining').textContent;"),
+    "60:00"
+  );
+
+  // -- roster --------------------------------------------------------------
+  console.log("\nRoster");
+  await cdp.eval(`
+    const input = document.querySelector("#roster-input");
+    input.value = "Ada\\nGrace\\nada";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector('[data-action="add"]').click();
+  `);
+  await sleep(100);
+  report.equal(
+    "the pasted list adds one entry per unique student",
+    await cdp.eval("return document.querySelectorAll('.roster-item').length;"),
+    2
+  );
+  report.equal(
+    "the roster count updates",
+    await cdp.eval("return document.querySelector('#roster-count').textContent;"),
+    "2"
+  );
+  report.equal(
+    "the first student is selected automatically",
+    await cdp.eval("return document.querySelector('.roster-item.is-active .roster-name-text').textContent;"),
+    "Ada"
+  );
+
+  // -- notes ---------------------------------------------------------------
+  console.log("\nNotes");
+  report.equal(
+    "the notes panel targets the selected student",
+    await cdp.eval("return document.querySelector('.notes-student').textContent;"),
+    "Ada"
+  );
+  report.equal(
+    "the closing field is hidden by default",
+    await cdp.eval("return document.querySelectorAll('.note-field').length;"),
+    2
+  );
+
+  await cdp.eval(`
+    const ta = document.querySelector('textarea[data-field="warmUp"]');
+    ta.focus();
+    ta.value = "Solved the warm-up unaided.";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  `);
+  await sleep(50);
+  report.check(
+    "typing in a note keeps focus and cursor position",
+    await cdp.eval("return document.activeElement === document.querySelector('textarea[data-field=\"warmUp\"]');")
+  );
+  report.equal(
+    "a student with notes is marked in the roster",
+    await cdp.eval("return document.querySelectorAll('.roster-item .dot').length;"),
+    1
+  );
+
+  await cdp.eval("return document.querySelector('.roster-item:nth-child(2) .roster-name').click();");
+  await sleep(50);
+  report.equal(
+    "selecting another student switches the notes panel",
+    await cdp.eval("return document.querySelector('.notes-student').textContent;"),
+    "Grace"
+  );
+  report.equal(
+    "the previous student's note is not carried over",
+    await cdp.eval("return document.querySelector('textarea[data-field=\"warmUp\"]').value;"),
+    ""
+  );
+
+  // -- persistence ---------------------------------------------------------
+  console.log("\nPersistence");
+  await cdp.eval("return document.querySelector('.roster-item:nth-child(1) .roster-name').click();");
+  await sleep(1200); // the store debounces saves by 800ms
+  const saved = await cdp.eval(`
+    return JSON.parse(localStorage.getItem("lesson-notes:v2"));
+  `);
+  report.equal("the session is saved to localStorage", saved?.students?.length, 2);
+  report.equal(
+    "the note text is saved",
+    saved?.students?.[0]?.warmUp,
+    "Solved the warm-up unaided."
+  );
+
+  // -- settings ------------------------------------------------------------
+  console.log("\nSettings");
+  await cdp.eval("return document.querySelector('[data-action=\"settings\"]').click();");
+  await sleep(50);
+  report.equal(
+    "opening settings makes the dialog visible",
+    await cdp.eval("return getComputedStyle(document.querySelector('#settings-modal')).display;"),
+    "flex"
+  );
+  report.check(
+    "the dialog receives focus",
+    await cdp.eval("return document.activeElement.classList.contains('modal-panel');")
+  );
+  report.equal(
+    "the dialog is populated with the current settings",
+    await cdp.eval("return document.querySelectorAll('#settings-body .settings-group').length;"),
+    3
+  );
+
+  await cdp.eval(`
+    const box = document.querySelector('input[data-setting="showClosing"]');
+    box.checked = true;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+  `);
+  await sleep(50);
+  report.equal(
+    "enabling the closing field updates the notes panel immediately",
+    await cdp.eval("return document.querySelectorAll('.note-field').length;"),
+    3
+  );
+
+  await cdp.eval(`
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  `);
+  await sleep(50);
+  report.equal(
+    "Escape closes the dialog",
+    await cdp.eval("return getComputedStyle(document.querySelector('#settings-modal')).display;"),
+    "none"
+  );
+  report.check(
+    "focus returns to the settings button",
+    await cdp.eval("return document.activeElement.dataset.action === 'settings';")
+  );
+
+  // -- export --------------------------------------------------------------
+  console.log("\nExport");
+  await cdp.eval("return document.querySelector('[data-action=\"export\"]').click();");
+  await sleep(50);
+  report.equal(
+    "the export menu opens",
+    await cdp.eval("return document.querySelector('[data-menu=\"export\"]').hidden;"),
+    false
+  );
+  report.equal(
+    "the export button reports its expanded state",
+    await cdp.eval("return document.querySelector('[data-action=\"export\"]').getAttribute('aria-expanded');"),
+    "true"
+  );
+  const markdown = await cdp.eval(`
+    const mod = await import("./src/export.js");
+    const store = await import("./src/store.js");
+    return mod.buildMarkdown(store.getState());
+  `);
+  report.check(
+    "the export contains the recorded note",
+    markdown.includes("Solved the warm-up unaided."),
+    markdown.slice(0, 120)
+  );
+
+  // -- mobile --------------------------------------------------------------
+  console.log("\nMobile (390x844)");
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 3,
+    mobile: true,
+  });
+  await sleep(200);
+
+  report.check(
+    "the page does not scroll sideways",
+    await cdp.eval(
+      "return document.documentElement.scrollWidth <= window.innerWidth + 1;"
+    ),
+    await cdp.eval(
+      "return `scrollWidth ${document.documentElement.scrollWidth} vs viewport ${window.innerWidth}`;"
+    )
+  );
+  report.equal(
+    "the workspace stacks into a single column",
+    await cdp.eval(
+      "return getComputedStyle(document.querySelector('.workspace')).gridTemplateColumns.split(' ').length;"
+    ),
+    1
+  );
+  report.check(
+    "the timer controls are still reachable",
+    await cdp.eval(`
+      const btn = document.querySelector('[data-action="start-pause"]');
+      const box = btn.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && box.right <= window.innerWidth + 1;
+    `)
+  );
+  report.check(
+    "tap targets are at least 36px tall",
+    await cdp.eval(`
+      const buttons = [...document.querySelectorAll("button")];
+      const small = buttons.filter(b => {
+        const box = b.getBoundingClientRect();
+        return box.height > 0 && box.height < 36;
+      });
+      return small.length === 0;
+    `),
+    await cdp.eval(`
+      return [...document.querySelectorAll("button")]
+        .filter(b => { const x = b.getBoundingClientRect(); return x.height > 0 && x.height < 36; })
+        .map(b => b.className + "=" + Math.round(b.getBoundingClientRect().height))
+        .join(", ");
+    `)
+  );
+
+  // -- dark mode -----------------------------------------------------------
+  console.log("\nDark mode");
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "dark" }],
+  });
+  await cdp.send("Page.reload");
+  await cdp.waitFor("document.querySelector('#app .app')", "the app to remount");
+  await sleep(200);
+
+  report.equal(
+    "the theme follows the OS preference",
+    await cdp.eval("return document.documentElement.dataset.theme;"),
+    "dark"
+  );
+  report.equal(
+    "the dark token set is applied to the page",
+    await cdp.eval("return getComputedStyle(document.body).backgroundColor;"),
+    "rgb(23, 23, 27)"
+  );
+  report.check(
+    "the session survived the reload",
+    await cdp.eval("return document.querySelectorAll('.roster-item').length === 2;")
+  );
+  report.equal(
+    "the timer is restored paused, not running",
+    await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').textContent.trim();"),
+    "Start"
+  );
+
+  // -- service worker ------------------------------------------------------
+  console.log("\nOffline shell");
+  const swState = await cdp.eval(`
+    const reg = await navigator.serviceWorker.getRegistration();
+    return reg ? (reg.active ? "active" : "registered") : "none";
+  `);
+  report.check("a service worker is registered", swState !== "none", swState);
+
+  // -- console -------------------------------------------------------------
+  console.log("\nConsole");
+  const realErrors = consoleErrors.filter((msg) => !/favicon/i.test(msg));
+  report.check(
+    "no uncaught errors were logged",
+    realErrors.length === 0,
+    realErrors.join(" | ")
+  );
+
+  ws.close();
+  return report;
+}
+
+// --- entry point -----------------------------------------------------------
+
+async function main() {
+  const required = process.argv.includes("--require");
+  const binary = findChrome();
+  if (!binary) {
+    if (required) {
+      console.error("smoke: Chrome is required but was not found.");
+      return 1;
+    }
+    console.log("smoke: Chrome not found — skipping browser smoke test.");
+    console.log("       set CHROME=/path/to/chrome to run it.");
+    return 0;
+  }
+
+  const { server, port } = await startServer();
+
+  let chrome;
+  try {
+    chrome = await launchChrome(binary);
+  } catch (err) {
+    server.close();
+    console.error(`smoke: could not launch Chrome — ${err.message}`);
+    return 1;
+  }
+
+  console.log(`smoke: ${binary}`);
+  console.log(`smoke: serving ${root} on port ${port}`);
+
+  try {
+    const report = await run({
+      baseUrl: `http://127.0.0.1:${port}/index.html`,
+      devtoolsPort: chrome.port,
+    });
+    console.log(
+      `\n${report.failures.length === 0 ? "\u001b[32mPASS\u001b[0m" : "\u001b[31mFAIL\u001b[0m"}` +
+        ` ${report.passed} checks passed, ${report.failures.length} failed`
+    );
+    if (report.failures.length > 0) {
+      for (const failure of report.failures) console.log(`  - ${failure}`);
+      return 1;
+    }
+    return 0;
+  } catch (err) {
+    console.error(`\nsmoke: ${err.stack || err.message}`);
+    return 1;
+  } finally {
+    chrome.child.kill();
+    server.close();
+    await rm(chrome.profile, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+process.exitCode = await main();

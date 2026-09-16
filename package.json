@@ -1,0 +1,24 @@
+{
+  "name": "lesson-notes",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A focused, local-first note-taking assistant for 1-hour coding lessons.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TylerM2230/notes-studio.git"
+  },
+  "homepage": "https://tylerm2230.github.io/notes-studio/",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "serve": "python3 -m http.server 8000",
+    "test": "node --test \"tests/**/*.test.js\"",
+    "test:smoke": "node scripts/smoke.mjs",
+    "test:smoke:require": "node scripts/smoke.mjs --require",
+    "verify": "npm test && npm run test:smoke"
+  }
+}
