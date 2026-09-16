@@ -8,7 +8,7 @@ export function el(tag, props = {}, ...children) {
     if (value === null || value === undefined || value === false) continue;
     if (key === "class") node.className = value;
     else if (key === "dataset") Object.assign(node.dataset, value);
-    else if (key === "style" && typeof value === "object") Object.assign(node.style, value);
+    else if (key === "style" && typeof value === "object") setStyle(node, value);
     else if (key === "html") node.innerHTML = value;
     else if (key === "value") node.value = value ?? "";
     else if (key === "checked") node.checked = Boolean(value);
@@ -21,6 +21,16 @@ export function el(tag, props = {}, ...children) {
   return node;
 }
 
+// Assigning an object of styles misses custom properties, which must go
+// through setProperty. Themes are driven by custom properties, so route both.
+function setStyle(node, styles) {
+  for (const [property, value] of Object.entries(styles)) {
+    if (value === null || value === undefined) continue;
+    if (property.startsWith("--")) node.style.setProperty(property, String(value));
+    else node.style[property] = value;
+  }
+}
+
 export function clear(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
   return node;
@@ -31,7 +41,7 @@ export function svgEl(tag, props = {}, ...children) {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [key, value] of Object.entries(props)) {
     if (value === null || value === undefined || value === false) continue;
-    if (key === "style" && typeof value === "object") Object.assign(node.style, value);
+    if (key === "style" && typeof value === "object") setStyle(node, value);
     else if (value === true) node.setAttribute(key, "");
     else node.setAttribute(key, value);
   }

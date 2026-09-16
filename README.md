@@ -15,6 +15,7 @@ Everything runs in the browser on your device. No account, no server, no build s
 - **Export** — copy Markdown, or download `.md` / `.json` backups.
 - **Local-first & offline** — a service worker caches the app shell so it works offline after the first visit; installable via "Add to Home Screen".
 - **Mobile** — responsive layout with 44px touch targets, safe on a phone at the desk.
+- **Feels alive** — a pixel-sticker interface with press-and-release buttons, a colour-coded phase timer, a heart health-bar for progress, and confetti when the lesson is up.
 
 ## Getting started
 
@@ -87,6 +88,7 @@ The `.github/`, `tests/`, and `scripts/` directories are development-only and do
 │   ├── export.js         # Markdown/JSON export + clipboard
 │   ├── render.js         # DOM construction (region-scoped)
 │   ├── fields.js         # the shared note-field definition
+│   ├── sprites.js        # pixel-art stickers, defined as character grids
 │   └── dom.js            # small DOM + SVG-icon helpers
 ├── tests/                # unit + integrity tests (node:test)
 └── scripts/smoke.mjs     # end-to-end browser smoke test

@@ -210,6 +210,10 @@ class Report {
     }
   }
 
+  note(message) {
+    console.log(`  \u001b[90m·\u001b[0m ${message}`);
+  }
+
   equal(name, actual, expected) {
     this.check(name, actual === expected, `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   }
@@ -256,15 +260,90 @@ async function run({ baseUrl, devtoolsPort }) {
     "Lesson Notes"
   );
   report.check(
-    "the stylesheet is applied",
-    (await cdp.eval("return getComputedStyle(document.body).backgroundColor;")) === "rgb(246, 245, 242)",
-    await cdp.eval("return getComputedStyle(document.body).backgroundColor;")
-  );
-  report.check(
     "the stylesheet was fetched, not blocked",
     await cdp.eval(
       "return [...document.styleSheets].some(s => (s.href || '').includes('styles.css') && s.cssRules.length > 0);"
     )
+  );
+  // Palette-agnostic: assert the theme actually paints, not a specific hex.
+  const lightBg = await cdp.eval("return getComputedStyle(document.body).backgroundColor;");
+  report.check(
+    "the page background is painted",
+    /^rgb/.test(lightBg) && lightBg !== "rgba(0, 0, 0, 0)",
+    lightBg
+  );
+  report.check(
+    "the light theme is light",
+    await cdp.eval(`
+      const [r, g, b] = getComputedStyle(document.body).backgroundColor.match(/\\d+/g).map(Number);
+      return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5;
+    `)
+  );
+  report.check(
+    "the notebook background pattern is drawn",
+    (await cdp.eval("return getComputedStyle(document.body).backgroundImage;")).includes("gradient")
+  );
+
+  // -- stickers ------------------------------------------------------------
+  console.log("\nStickers");
+  const spriteStats = await cdp.eval(`
+    const sprites = [...document.querySelectorAll("svg.sprite")];
+    const inSvgNamespace = sprites.filter(s => s.namespaceURI === "http://www.w3.org/2000/svg");
+    const withPixels = sprites.filter(s => s.querySelectorAll("rect").length > 0);
+    return { total: sprites.length, inSvgNamespace: inSvgNamespace.length, withPixels: withPixels.length };
+  `);
+  report.check("pixel stickers are rendered", spriteStats.total > 8, JSON.stringify(spriteStats));
+  report.check(
+    "every sticker is in the SVG namespace",
+    spriteStats.inSvgNamespace === spriteStats.total,
+    JSON.stringify(spriteStats)
+  );
+  report.check(
+    "every sticker is drawn from pixel rects",
+    spriteStats.withPixels === spriteStats.total,
+    JSON.stringify(spriteStats)
+  );
+  report.check(
+    "the pixel cursor is applied",
+    (await cdp.eval("return getComputedStyle(document.body).cursor;")).includes("url("),
+    await cdp.eval("return getComputedStyle(document.body).cursor;")
+  );
+  report.check(
+    "buttons use the pixel hand cursor",
+    (await cdp.eval("return getComputedStyle(document.querySelector('.btn')).cursor;")).includes("url(")
+  );
+
+  // -- motion --------------------------------------------------------------
+  console.log("\nMotion");
+  report.check(
+    "the app mark is animated",
+    (await cdp.eval(
+      "return getComputedStyle(document.querySelector('.app-mark')).animationName;"
+    )) !== "none"
+  );
+  report.check(
+    "scenery stickers bob at different times",
+    await cdp.eval(`
+      const delays = [...document.querySelectorAll(".scenery .sprite")]
+        .map(s => getComputedStyle(s).animationDelay);
+      return delays.length >= 3 && new Set(delays).size >= 2;
+    `)
+  );
+  report.check(
+    "cards cast a hard, unblurred shadow",
+    await cdp.eval(`
+      const shadow = getComputedStyle(document.querySelector(".card")).boxShadow;
+      return shadow !== "none" && !/\\d+px\\s+\\d+px\\s+[1-9]/.test(shadow.replace(/rgba?\\([^)]*\\)/g, ""));
+    `),
+    await cdp.eval("return getComputedStyle(document.querySelector('.card')).boxShadow;")
+  );
+  report.check(
+    "pressing a button does not animate smoothly (snappy, not floaty)",
+    await cdp.eval(`
+      const t = getComputedStyle(document.querySelector(".btn")).transitionDuration;
+      return t.split(",").every(d => parseFloat(d) <= 0.2);
+    `),
+    await cdp.eval("return getComputedStyle(document.querySelector('.btn')).transitionDuration;")
   );
 
   // -- the reported bug ----------------------------------------------------
@@ -360,7 +439,12 @@ async function run({ baseUrl, devtoolsPort }) {
   );
   report.equal(
     "a student with notes is marked in the roster",
-    await cdp.eval("return document.querySelectorAll('.roster-item .dot').length;"),
+    await cdp.eval("return document.querySelectorAll('.roster-item .roster-flag').length;"),
+    1
+  );
+  report.equal(
+    "the active student is pointed at by the cursor sticker",
+    await cdp.eval("return document.querySelectorAll('.roster-item.is-active .roster-pointer').length;"),
     1
   );
 
@@ -527,11 +611,16 @@ async function run({ baseUrl, devtoolsPort }) {
     await cdp.eval("return document.documentElement.dataset.theme;"),
     "dark"
   );
-  report.equal(
-    "the dark token set is applied to the page",
-    await cdp.eval("return getComputedStyle(document.body).backgroundColor;"),
-    "rgb(23, 23, 27)"
+  const darkBg = await cdp.eval("return getComputedStyle(document.body).backgroundColor;");
+  report.check(
+    "the dark theme is dark",
+    await cdp.eval(`
+      const [r, g, b] = getComputedStyle(document.body).backgroundColor.match(/\\d+/g).map(Number);
+      return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.3;
+    `),
+    darkBg
   );
+  report.check("light and dark actually differ", darkBg !== lightBg, `${lightBg} vs ${darkBg}`);
   report.check(
     "the session survived the reload",
     await cdp.eval("return document.querySelectorAll('.roster-item').length === 2;")
@@ -540,6 +629,92 @@ async function run({ baseUrl, devtoolsPort }) {
     "the timer is restored paused, not running",
     await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').textContent.trim();"),
     "Start"
+  );
+
+  // -- celebration ---------------------------------------------------------
+  console.log("\nCelebration");
+  await cdp.eval(`
+    const store = await import("./src/store.js");
+    store.setPhaseSeconds("warmup", 1);
+    store.setPhaseSeconds("main", 0);
+    store.setPhaseSeconds("wrapup", 0);
+  `);
+  await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').click();");
+  await cdp.waitFor("document.querySelectorAll('.confetti-piece').length > 0", "confetti", 6000);
+
+  report.check(
+    "confetti falls when the lesson finishes",
+    await cdp.eval("return document.querySelectorAll('.confetti-piece .sprite').length > 10;")
+  );
+  report.equal(
+    "a completion banner is shown",
+    await cdp.eval("return document.querySelector('#celebration').hidden;"),
+    false
+  );
+  report.check(
+    "the confetti animates",
+    await cdp.eval(
+      "return getComputedStyle(document.querySelector('.confetti-piece')).animationName === 'confetti-fall';"
+    )
+  );
+  report.equal(
+    "the timer reports that it is done",
+    await cdp.eval("return document.querySelector('.timer-phase-label').textContent.trim();"),
+    "Done"
+  );
+  // The banner must not become a wall between the user and their notes.
+  report.check(
+    "the celebration does not block interaction",
+    await cdp.eval(
+      "return getComputedStyle(document.querySelector('#celebration')).pointerEvents === 'none';"
+    )
+  );
+
+  const toastsBeforeReset = await cdp.eval("return document.querySelectorAll('.toast').length;");
+  await cdp.eval("return document.querySelector('[data-action=\"reset\"]').click();");
+  await sleep(80);
+  report.check(
+    "resetting clears the celebration",
+    await cdp.eval(
+      "return document.querySelector('#celebration').hidden && document.querySelectorAll('.confetti-piece').length === 0;"
+    )
+  );
+  // Rewinding to phase one is not a phase change worth announcing.
+  report.equal(
+    "resetting does not announce a phase change",
+    await cdp.eval("return document.querySelectorAll('.toast').length;"),
+    toastsBeforeReset
+  );
+
+  // -- toasts --------------------------------------------------------------
+  console.log("\nToasts");
+  const leftover = await cdp.eval(`
+    const texts = [...document.querySelectorAll(".toast")].map(t => t.textContent);
+    document.querySelector("#toast-root").replaceChildren();
+    return texts;
+  `);
+  await cdp.eval(`
+    const { toast } = await import("./src/render.js");
+    toast("Transcribed 14 words.", "success");
+    toast("Microphone access was denied.", "error");
+  `);
+  await sleep(120);
+  const toastInfo = await cdp.eval(`
+    const nodes = [...document.querySelectorAll(".toast")];
+    return {
+      count: nodes.length,
+      withSprite: nodes.filter(n => n.querySelector(".sprite")).length,
+      kinds: nodes.map(n => n.className).join("|"),
+      texts: nodes.map(n => n.textContent),
+    };
+  `);
+  if (leftover.length) report.note(`toasts still on screen from earlier: ${JSON.stringify(leftover)}`);
+  report.equal("toasts render", toastInfo.count, 2);
+  report.equal("each toast carries a sticker", toastInfo.withSprite, 2);
+  report.check(
+    "toasts are typed by outcome",
+    /toast-success/.test(toastInfo.kinds) && /toast-error/.test(toastInfo.kinds),
+    toastInfo.kinds
   );
 
   // -- service worker ------------------------------------------------------

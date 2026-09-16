@@ -27,6 +27,7 @@ ES modules require a web server (they do not work over `file://`). `node --check
 - **`export.js`** — Markdown/JSON assembly, clipboard copy, and file download.
 - **`render.js`** — all DOM construction, split into region-scoped renderers (`renderTimer`, `renderRoster`, `renderNotes`, `renderSettings`) plus `rosterSignature`, the cheap key used to decide whether the roster needs rebuilding.
 - **`fields.js`** — the single definition of the note fields (id, label, placeholder, gating setting) shared by the store, renderer, and controller.
+- **`sprites.js`** — the pixel stickers, defined as character grids and rendered to crisp SVG rects. The app's whole visual language lives here.
 - **`dom.js`** — `el()` element factory and inline SVG line icons.
 
 ### Key design rules
@@ -51,11 +52,20 @@ ES modules require a web server (they do not work over `file://`). `node --check
 }
 ```
 
-Timer phases default to Warm Up 10:00, Main Activity 40:00, Wrap-up 10:00.
+Timer phases default to Warm Up 10:00, Main Activity 40:00, Wrap-up 10:00. Each phase owns a colour (`--phase-color`) so the countdown reads as a sequence.
 
 ## Styling
 
-`assets/styles.css` uses a restrained monochrome palette with a single accent and functional state colors (done = green, recording/low-time = red/amber). Light/dark is chosen from `prefers-color-scheme` via a `data-theme` attribute set in `index.html`. Deliberately avoided: gradients, glassmorphism, glow effects, and decorative animation.
+The visual language is a **sticker sheet**: chunky 1-bit outlines, flat bright fills, and hard offset shadows with no blur anywhere. Depth comes from offsetting a solid shadow (`--shadow-pop`), not from a blurred one.
+
+- `styles.css` holds the tokens. Light/dark is chosen from `prefers-color-scheme` via `data-theme` on `<html>`, set inline in `index.html` so the first paint is already themed.
+- **Stickers are functional, not decoration.** The cursor points at the active student, the heart marks notes and leads the progress bar, the star marks done, the mushroom warns about low time, the folder is export, the sliders are settings, the CD is the save indicator. See `sprites.js`.
+- **Sprites are only drawn at whole-number scales.** A 1-pixel outline at 1:1 is just a thin antialiased line; at 2:1 it reads as pixel art. Grids are kept small and chunky so scale 2 lands on a sensible icon size.
+- Bright fills (yellow buttons, phase chips) use `--ink-on-bright`, which stays dark in both themes. Using `--ink` there would put near-white text on a yellow button in dark mode.
+- Motion is short and snappy (70-200ms, linear) so the UI feels mechanical rather than floaty. Ambient animation is limited to a few bobbing stickers, one twinkling mark, and the heartbeat on notes/done marks. Everything is disabled under `prefers-reduced-motion`, which also drops the hover/press transforms.
+- Custom pixel cursors are built from the same sprites via `spriteDataUri()`.
+
+Celebration (confetti + banner) fires when the timer reaches zero, and is cleared on reset. Phase-change toasts are gated on `timer.running`: rewinding with Reset is not a phase change worth announcing.
 
 ## Testing
 
@@ -69,9 +79,13 @@ npm run verify        # both
 
 **Unit tests (`tests/`).** `store.test.js` and `store-restore.test.js` cover roster/notes/settings actions and the normalization of untrusted saved data; `timer.test.js` uses the runner's fake clock; `export.test.js`, `fields.test.js`, and `speech.test.js` cover formatting and the pure audio helpers. `store-restore.test.js` re-imports the store with a cache-busting query so each case gets a fresh module instance — state is captured at import time.
 
+**Sprite tests (`tests/sprites.test.js`).** The pixel grids are hand-authored, so these assert every row of every grid is the same width, uses only defined palette characters, and actually draws something.
+
 **Integrity tests (`tests/assets.test.js`).** These read the shipped files and assert the invariants that otherwise only surface at runtime: every file referenced by `index.html` exists, every module is listed in the service-worker cache, no path is root-absolute, the manifest is valid, every `.js` file parses, and `styles.css` keeps its `[hidden]` override.
 
-**Smoke test (`scripts/smoke.mjs`).** Serves the app, launches headless Chrome, connects over CDP, and drives the real UI: styling applied, the settings dialog closed on load, timer countdown, roster/notes/persistence, focus handling, mobile layout at 390×844, dark mode, and service-worker registration.
+**Smoke test (`scripts/smoke.mjs`).** Serves the app, launches headless Chrome, connects over CDP, and drives the real UI: styling applied, stickers in the SVG namespace, custom cursors, animations running, the settings dialog closed on load, timer countdown, roster/notes/persistence, focus handling, mobile layout at 390×844, dark mode, the completion celebration, toasts, and service-worker registration.
+
+Assertions about colour are deliberately palette-agnostic (luminance and difference between themes) so a re-skin does not break them.
 
 When adding a module, remember to add it to `sw.js` `ASSETS` — a test enforces this.
 

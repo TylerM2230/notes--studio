@@ -4,13 +4,21 @@
 // export in export.js, and all DOM construction in render.js.
 
 import * as store from "./store.js";
-import { startTimer, pauseTimer, resetTimer, setPhaseMinutes, stopTicking } from "./timer.js";
+import { startTimer, pauseTimer, resetTimer, setPhaseMinutes, stopTicking, elapsedNow, phaseInfo } from "./timer.js";
 import { createSpeechController } from "./speech.js";
 import { buildMarkdown, buildJson, download, copyText, sessionFilename } from "./export.js";
 import { NOTE_FIELD_IDS } from "./fields.js";
+import { spriteDataUri } from "./sprites.js";
 import {
-  mountShell, renderTimer, renderRoster, renderNotes, renderSettings, rosterSignature, toast,
+  mountShell, renderTimer, renderRoster, renderNotes, renderSettings, rosterSignature,
+  celebrate, clearCelebration, toast,
 } from "./render.js";
+
+// Pixel cursors straight from the sticker sheet. Hotspots sit on the arrow tip
+// and the fingertip; if the data URI is rejected the fallback keyword applies.
+const root = document.documentElement;
+root.style.setProperty("--cursor-arrow", `url("${spriteDataUri("cursorArrow")}") 0 0, auto`);
+root.style.setProperty("--cursor-hand", `url("${spriteDataUri("handCursor")}") 4 0, pointer`);
 
 const refs = mountShell(document.getElementById("app"));
 
@@ -35,8 +43,13 @@ let rosterSig = rosterSignature(initial);
 // --- store subscription ----------------------------------------------------
 
 let prev = initial;
+let prevFinished = false;
+
 store.subscribe((next) => {
-  if (next.timer !== prev.timer) renderTimer(refs, next);
+  if (next.timer !== prev.timer) {
+    renderTimer(refs, next);
+    reactToTimer(prev.timer, next.timer);
+  }
 
   if (next.students !== prev.students || next.activeStudentId !== prev.activeStudentId) {
     // Rebuild the roster only when something it displays actually changed, so
@@ -46,6 +59,7 @@ store.subscribe((next) => {
       rosterSig = signature;
       renderRoster(refs, next);
     }
+    if (next.students.length !== prev.students.length) bumpRosterCount();
     markSaving();
   }
 
@@ -67,14 +81,54 @@ store.subscribe((next) => {
   prev = next;
 });
 
+// Phase changes and completion are the two moments worth celebrating, and both
+// are only visible by comparing the timer before and after.
+function reactToTimer(before, after) {
+  const elapsedAfter = elapsedNow(after);
+  const infoAfter = phaseInfo(after, elapsedAfter);
+  const infoBefore = phaseInfo(before, elapsedNow(before));
+
+  // Only a running clock advances through phases. Without the `running` check,
+  // resetting or reconfiguring the timer would announce a phase it merely
+  // rewound to.
+  if (after.running && infoAfter.index !== infoBefore.index && !infoAfter.finished) {
+    flashTimerCard();
+    // A zero-length phase is a configuration, not an event worth announcing.
+    if (infoAfter.phase.seconds > 0) {
+      toast(`${infoAfter.phase.label} — ${Math.round(infoAfter.phase.seconds / 60)} min`, "info");
+    }
+  }
+
+  if (infoAfter.finished && !prevFinished) celebrate(refs);
+  if (!infoAfter.finished && prevFinished) clearCelebration(refs);
+
+  prevFinished = infoAfter.finished;
+}
+
+function flashTimerCard() {
+  refs.timerCard.classList.remove("is-flash");
+  void refs.timerCard.offsetWidth; // force a reflow so the animation restarts
+  refs.timerCard.classList.add("is-flash");
+}
+
+function bumpRosterCount() {
+  refs.rosterCount.classList.remove("is-bumped");
+  void refs.rosterCount.offsetWidth;
+  refs.rosterCount.classList.add("is-bumped");
+}
+
 // --- save indicator --------------------------------------------------------
 
+const saveText = refs.saveStatus.querySelector(".save-text");
 let saveTimer = null;
+
 function markSaving() {
-  refs.saveStatus.textContent = "Saving…";
+  refs.saveStatus.classList.add("is-saving");
+  saveText.textContent = "Saving";
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    refs.saveStatus.textContent = "Saved";
+    refs.saveStatus.classList.remove("is-saving");
+    saveText.textContent = "Saved";
   }, 900);
 }
 
@@ -150,7 +204,21 @@ refs.timer.addEventListener("click", (e) => {
     else startTimer();
   } else if (action === "reset") {
     resetTimer();
+    clearCelebration(refs);
+    prevFinished = false;
   }
+});
+
+// The scenery stickers are decorative, but poking one should do something.
+refs.root.addEventListener("click", (e) => {
+  const sticker = e.target.closest(".scenery .sprite");
+  if (!sticker) return;
+  sticker.classList.remove("sticker-fun");
+  void sticker.offsetWidth;
+  sticker.classList.add("sticker-fun");
+  sticker.addEventListener("animationend", () => sticker.classList.remove("sticker-fun"), {
+    once: true,
+  });
 });
 
 refs.rosterList.addEventListener("click", (e) => {
