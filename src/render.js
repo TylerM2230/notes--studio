@@ -12,13 +12,14 @@ import { sprite } from "./sprites.js";
 import { formatClock, fractions as timerFractions } from "./timer.js";
 import { sessionDateLabel } from "./export.js";
 import { visibleNoteFields, hasNotes } from "./fields.js";
+import { createTimeView, phaseColorVar, TIME_STYLES } from "./timeviews.js";
 
 // Each phase gets its own colour so the timer reads as a sequence rather than a
 // single countdown. Unknown phases fall back to the accent.
 const PHASE_STYLES = {
-  warmup: { color: "var(--sky)", ink: "var(--ink-on-bright)" },
-  main: { color: "var(--mint)", ink: "var(--ink-on-bright)" },
-  wrapup: { color: "var(--pink)", ink: "var(--ink-on-bright)" },
+  warmup: { color: phaseColorVar("warmup"), ink: "var(--ink-on-bright)" },
+  main: { color: phaseColorVar("main"), ink: "var(--ink-on-bright)" },
+  wrapup: { color: phaseColorVar("wrapup"), ink: "var(--ink-on-bright)" },
 };
 
 // --- shell -----------------------------------------------------------------
@@ -173,14 +174,13 @@ export function mountShell(root) {
 // is animating, so `renderTimer` only rebuilds when the phase shape changes
 // and `paintTimer` writes just the properties that move.
 
-const RING_RADIUS = 52;
-const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 const LOW_TIME_MS = 5 * 60 * 1000;
 
 let timerView = null;
 
-function timerShapeKey(timer) {
-  return timer.phases.map((p) => `${p.id}:${p.label}:${p.seconds}`).join("|");
+function timerShapeKey(timer, timeStyle) {
+  const phases = timer.phases.map((p) => `${p.id}:${p.label}:${p.seconds}`).join("|");
+  return `${timeStyle}\u0000${phases}`;
 }
 
 function phaseColors(phase) {
@@ -194,15 +194,9 @@ function buildTimerView(refs, state) {
   const phases = state.timer.phases;
   const root = clear(refs.timer);
 
-  const ringFill = svgEl("circle", {
-    class: "ring-fill",
-    cx: 60, cy: 60, r: RING_RADIUS,
-    style: {
-      strokeDasharray: RING_LENGTH,
-      strokeDashoffset: RING_LENGTH,
-      transform: "rotate(-90 60 60)",
-    },
-  });
+  // The gauge is swapped wholesale when the style changes: the three views
+  // share a slot and a paint contract, not a DOM shape.
+  const gauge = createTimeView(state.settings.timeStyle, phases);
 
   const remaining = el("div", { class: "timer-remaining" });
   const alert = el("span", { class: "timer-alert" });
@@ -232,11 +226,8 @@ function buildTimerView(refs, state) {
   });
 
   const timer = el("div", { class: "timer" },
-    el("div", { class: "timer-ring" },
-      svgEl("svg", { class: "ring", viewBox: "0 0 120 120", "aria-hidden": "true" },
-        svgEl("circle", { class: "ring-track", cx: 60, cy: 60, r: RING_RADIUS }),
-        ringFill
-      ),
+    el("div", { class: `timer-gauge is-${gauge.layout}` },
+      gauge.element,
       el("div", { class: "timer-time" },
         remaining,
         el("div", { class: "timer-phase-label" }, alert, phaseText),
@@ -260,9 +251,9 @@ function buildTimerView(refs, state) {
   root.appendChild(timer);
 
   timerView = {
-    key: timerShapeKey(state.timer),
+    key: timerShapeKey(state.timer, state.settings.timeStyle),
     root: timer,
-    ringFill,
+    gauge,
     remaining,
     alert,
     phaseText,
@@ -292,9 +283,21 @@ export function paintTimer(refs, state, fractions) {
   const low = remainingMs > 0 && remainingMs < LOW_TIME_MS;
   const colors = phaseColors(info.phase);
 
-  view.ringFill.style.strokeDashoffset = String(
-    RING_LENGTH * (1 - (fractions?.ring ?? trueRing))
-  );
+  // Urgency ramps 0 → 1 across the final five minutes. It needs no
+  // interpolation of its own: it is derived from the clock, so it is already
+  // continuous. CSS turns it into a pulse that quickens as time runs out.
+  const urgency = low ? Math.min(1, Math.max(0, 1 - remainingMs / LOW_TIME_MS)) : 0;
+  // Set on the card, not on the gauge: custom properties inherit downwards, and
+  // the wobble that consumes this lives on an ancestor.
+  refs.timerCard.style.setProperty("--urgency", urgency.toFixed(3));
+
+  view.gauge.paint({
+    elapsedFraction: fractions?.progress ?? trueProgress,
+    remainingFraction: fractions?.ring ?? trueRing,
+    running: timer.running,
+    low,
+    urgency,
+  });
   view.remaining.textContent = formatClock(remainingMs);
   view.progressFill.style.width = `${(fractions?.progress ?? trueProgress) * 100}%`;
   view.progressBar.setAttribute("aria-valuenow", String(Math.round(trueProgress * 100)));
@@ -338,7 +341,7 @@ export function paintTimer(refs, state, fractions) {
 }
 
 export function renderTimer(refs, state, fractions) {
-  if (!timerView || timerView.key !== timerShapeKey(state.timer)) {
+  if (!timerView || timerView.key !== timerShapeKey(state.timer, state.settings.timeStyle)) {
     buildTimerView(refs, state);
   }
   paintTimer(refs, state, fractions);
@@ -507,9 +510,20 @@ export function renderSettings(refs, state) {
   ));
 
   body.appendChild(el("div", { class: "settings-group" },
+    el("h3", { class: "settings-group-title" }, sprite("star", { scale: 1.5 }), "Time display"),
+    TIME_STYLES.map((style) =>
+      radioRow("timeStyle", style.id, style.label, style.hint, settings.timeStyle === style.id)
+    ),
+  ));
+
+  body.appendChild(el("div", { class: "settings-group" },
     el("label", { class: "check-row" },
       el("input", { type: "checkbox", "data-setting": "showClosing", checked: settings.showClosing }),
       el("span", {}, 'Show a "Closing" notes field'),
+    ),
+    el("label", { class: "check-row" },
+      el("input", { type: "checkbox", "data-setting": "haptics", checked: settings.haptics }),
+      el("span", {}, "Vibrate at phase changes (where supported)"),
     ),
   ));
 }

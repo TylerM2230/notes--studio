@@ -8,6 +8,7 @@
 // Every `update` emits to subscribers and schedules a debounced save.
 
 import { NOTE_FIELD_IDS } from "./fields.js";
+import { DEFAULT_TIME_STYLE, isTimeStyle } from "./timeviews.js";
 
 export const STORAGE_KEY = "lesson-notes:v2";
 
@@ -33,6 +34,8 @@ function defaultState() {
     settings: {
       sttMode: "whisper", // "whisper" | "webspeech" | "off"
       showClosing: false,
+      timeStyle: DEFAULT_TIME_STYLE,
+      haptics: true,
     },
   };
 }
@@ -124,6 +127,12 @@ function load() {
       settings: {
         sttMode: STT_MODES.includes(savedSettings.sttMode) ? savedSettings.sttMode : base.settings.sttMode,
         showClosing: savedSettings.showClosing === true,
+        timeStyle: isTimeStyle(savedSettings.timeStyle)
+          ? savedSettings.timeStyle
+          : base.settings.timeStyle,
+        // Opt-out rather than opt-in: a lesson timer that buzzes when a phase
+        // ends is the point of having it on a desk.
+        haptics: savedSettings.haptics !== false,
       },
     };
   } catch (err) {
@@ -279,6 +288,17 @@ export function setNote(id, field, value) {
 export function setSttMode(mode) {
   if (!STT_MODES.includes(mode) || mode === state.settings.sttMode) return;
   update({ settings: { ...state.settings, sttMode: mode } });
+}
+
+export function setTimeStyle(style) {
+  if (!isTimeStyle(style) || style === state.settings.timeStyle) return;
+  update({ settings: { ...state.settings, timeStyle: style } });
+}
+
+export function setHaptics(value) {
+  const haptics = Boolean(value);
+  if (haptics === state.settings.haptics) return;
+  update({ settings: { ...state.settings, haptics } });
 }
 
 export function setShowClosing(value) {

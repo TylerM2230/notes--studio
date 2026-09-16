@@ -52,6 +52,12 @@
      light text on a bright chip. */
   --ink-on-bright: #241b3d;
 
+  /* Phase colours. The timer gauge and the phase chips both read these, so a
+     phase looks the same everywhere it appears. */
+  --phase-warmup: #46b1e1;
+  --phase-main: #4cc38a;
+  --phase-wrapup: #ef6ba0;
+
   --bw: 3px;
   --pop: 4px;
   --radius: 12px;
@@ -105,6 +111,10 @@
   --warn-soft: #453414;
   --yellow: #ffd75e;
   --ink-on-bright: #241b3d;
+
+  --phase-warmup: #5cc4ee;
+  --phase-main: #58d69a;
+  --phase-wrapup: #ff8fbb;
 
   --shadow-pop: var(--pop) var(--pop) 0 var(--outline);
   --shadow-pop-sm: 2px 2px 0 var(--outline);
@@ -583,13 +593,23 @@ input[type="number"] {
   gap: 28px;
 }
 
-.timer-ring {
+/* One slot, three gauges. `overlay` puts the clock inside the gauge (the ring
+   has an empty middle); `stacked` puts it underneath, because the meter and
+   the hourglass would otherwise have text sitting on top of their contents. */
+.timer-gauge {
   position: relative;
   flex: none;
   width: 170px;
-  height: 170px;
   display: grid;
   place-items: center;
+}
+
+.timer-gauge.is-overlay {
+  height: 170px;
+}
+
+.timer-gauge.is-stacked {
+  gap: 10px;
 }
 
 .ring {
@@ -623,6 +643,168 @@ input[type="number"] {
   text-align: center;
 }
 
+.ring-track {
+  stroke-width: 10;
+}
+
+.ring-head {
+  fill: var(--phase-color, var(--accent));
+  stroke: var(--outline);
+  stroke-width: 2;
+}
+
+.timer-card.is-low .ring-head {
+  fill: var(--danger);
+}
+
+/* One punch a minute: the stroke briefly thickens. This is an event, so it is
+   animated, never interpolated. */
+.ring.is-ticking .ring-fill {
+  animation: ring-punch 320ms ease-out;
+}
+
+@keyframes ring-punch {
+  0% { stroke-width: 10; }
+  30% { stroke-width: 16; }
+  100% { stroke-width: 10; }
+}
+
+/* --- gauge: minute meter --- */
+
+.meter {
+  display: grid;
+  grid-template-columns: repeat(var(--meter-columns), 1fr);
+  gap: 3px;
+  width: 100%;
+}
+
+.meter-block {
+  position: relative;
+  aspect-ratio: 1;
+  border: 2px solid var(--outline);
+  border-radius: 2px;
+  background: var(--phase-color, var(--accent));
+  overflow: hidden;
+  transition: background-color 200ms linear, border-color 200ms linear;
+}
+
+/* Spent blocks drain to an empty socket, so the *lit area* is the signal and
+   can be judged without reading any individual block. */
+.meter-block.is-spent {
+  background: var(--surface-2);
+  border-color: var(--hairline);
+}
+
+.meter-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--phase-color, var(--accent));
+}
+
+.meter-block.is-spent .meter-fill {
+  display: none;
+}
+
+/* The block being consumed fills from the bottom. Only this one carries a
+   fill; the rest are fully lit, so the partial block is the moving edge. */
+.meter-block .meter-fill {
+  transform: scaleY(0);
+  transform-origin: bottom;
+}
+
+.meter-block.is-current .meter-fill {
+  transform: scaleY(calc(var(--fill, 0%) / 100%));
+  transition: none;
+}
+
+.meter-block.is-current {
+  background: var(--surface-2);
+}
+
+/* The block that was just consumed pops and throws off a ring of its own
+   colour. This is the tactile beat of the whole gauge. */
+.meter-block.is-ticking {
+  animation: block-punch 360ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+  z-index: 1;
+}
+
+@keyframes block-punch {
+  0% { transform: scale(1); box-shadow: 0 0 0 0 var(--phase-color, var(--accent)); }
+  35% { transform: scale(1.32); box-shadow: 0 0 0 4px var(--phase-color, var(--accent)); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 transparent; }
+}
+
+/* Under five minutes the blocks that are left start breathing, and the breath
+   quickens as the clock runs out. `--urgency` is a plain number, so calc()
+   can turn it straight into a duration. */
+.timer-card.is-low .meter-block:not(.is-spent) {
+  animation: block-breathe calc(1.5s - var(--urgency, 0) * 1.1s) ease-in-out infinite;
+}
+
+@keyframes block-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(0.86); }
+}
+
+.timer-card.is-low .meter-block.is-ticking {
+  animation: block-punch 360ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+}
+
+/* --- gauge: hourglass --- */
+
+.hourglass {
+  display: block;
+  width: 80%;
+  height: auto;
+  aspect-ratio: 84 / 102;
+  margin: 0 auto;
+}
+
+.hourglass-glass {
+  fill: none;
+  stroke: var(--outline);
+  stroke-width: 3;
+  stroke-linejoin: miter;
+}
+
+.hourglass-sand {
+  fill: var(--phase-color, var(--accent));
+  transition: fill 260ms linear;
+}
+
+.hourglass-grain {
+  fill: var(--phase-color, var(--accent));
+  opacity: 0;
+}
+
+.hourglass.is-running .hourglass-grain {
+  animation: grain-fall 900ms linear infinite;
+}
+
+@keyframes grain-fall {
+  0% { opacity: 0; transform: translateY(0); }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(12px); }
+}
+
+.timer-card.is-low .hourglass-sand,
+.timer-card.is-low .hourglass-grain {
+  fill: var(--danger);
+}
+
+/* A whole-gauge nudge when a minute turns over, so the passage of time is felt
+   in the corner of the eye rather than only read. */
+.hourglass.is-ticking {
+  animation: gauge-nudge 340ms cubic-bezier(0.2, 0.9, 0.3, 1.35);
+}
+
+@keyframes gauge-nudge {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.05); }
+  100% { transform: scale(1); }
+}
+
 .timer-remaining {
   font-family: var(--font-ui);
   font-size: 2.3rem;
@@ -654,8 +836,8 @@ input[type="number"] {
   color: var(--danger);
 }
 
-.timer-card.is-low .timer-ring {
-  animation: wiggle 900ms ease-in-out infinite;
+.timer-card.is-low .timer-gauge {
+  animation: wiggle calc(1.1s - var(--urgency, 0) * 0.6s) ease-in-out infinite;
 }
 
 .timer-detail {
@@ -1664,8 +1846,11 @@ input[type="number"] {
     font-size: 2rem;
   }
 
-  .timer-ring {
+  .timer-gauge {
     width: 148px;
+  }
+
+  .timer-gauge.is-overlay {
     height: 148px;
   }
 
@@ -1702,8 +1887,11 @@ input[type="number"] {
     gap: 32px;
   }
 
-  .timer-ring {
+  .timer-gauge {
     width: 196px;
+  }
+
+  .timer-gauge.is-overlay {
     height: 196px;
   }
 
@@ -1803,6 +1991,12 @@ input[type="number"] {
   *::after {
     animation: none !important;
     transition-duration: 1ms !important;
+  }
+
+  /* The gauge still has to show its state, so the punches become a flat
+     colour change rather than nothing at all. */
+  .timer-card.is-low .meter-block:not(.is-spent) {
+    background: var(--danger);
   }
 
   .btn:hover:not(:disabled),

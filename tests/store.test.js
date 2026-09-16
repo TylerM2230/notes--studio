@@ -178,7 +178,29 @@ test("setShowClosing stores a boolean", () => {
 test("settings updates preserve unrelated settings", () => {
   store.setSttMode("off");
   store.setShowClosing(true);
-  assert.deepEqual(store.getState().settings, { sttMode: "off", showClosing: true });
+  assert.deepEqual(store.getState().settings, {
+    sttMode: "off",
+    showClosing: true,
+    timeStyle: "ring",
+    haptics: true,
+  });
+});
+
+test("setHaptics stores a boolean and only when it changes", () => {
+  store.setHaptics(false);
+  assert.equal(store.getState().settings.haptics, false);
+  store.setHaptics(0);
+  assert.equal(store.getState().settings.haptics, false);
+  store.setHaptics(true);
+  assert.equal(store.getState().settings.haptics, true);
+});
+
+test("setTimeStyle accepts known gauge styles and ignores unknown ones", () => {
+  store.setTimeStyle("blocks");
+  assert.equal(store.getState().settings.timeStyle, "blocks");
+
+  store.setTimeStyle("interpretive-dance");
+  assert.equal(store.getState().settings.timeStyle, "blocks");
 });
 
 // --- subscription ----------------------------------------------------------

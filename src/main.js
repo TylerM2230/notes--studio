@@ -110,10 +110,11 @@ let prev = initial;
 let prevFinished = false;
 
 store.subscribe((next) => {
-  if (next.timer !== prev.timer) {
+  const timeStyleChanged = next.settings.timeStyle !== prev.settings.timeStyle;
+  if (next.timer !== prev.timer || timeStyleChanged) {
     renderTimer(refs, next);
     retargetTimer(next.timer);
-    reactToTimer(prev.timer, next.timer);
+    if (next.timer !== prev.timer) reactToTimer(prev.timer, next.timer);
   }
 
   if (next.students !== prev.students || next.activeStudentId !== prev.activeStudentId) {
@@ -156,21 +157,43 @@ function reactToTimer(before, after) {
   const infoAfter = phaseInfo(after, elapsedAfter);
   const infoBefore = phaseInfo(before, elapsedNow(before));
 
+  const remainingAfter = Math.max(0, infoAfter.total - infoAfter.totalElapsedMs);
+  const remainingBefore = Math.max(0, infoBefore.total - infoBefore.totalElapsedMs);
+  const LOW_MS = 5 * 60 * 1000;
+  if (after.running && remainingBefore >= LOW_MS && remainingAfter < LOW_MS) {
+    buzz([12, 90, 12]);
+  }
+
   // Only a running clock advances through phases. Without the `running` check,
   // resetting or reconfiguring the timer would announce a phase it merely
   // rewound to.
   if (after.running && infoAfter.index !== infoBefore.index && !infoAfter.finished) {
     flashTimerCard();
+    buzz([18, 70, 18]);
     // A zero-length phase is a configuration, not an event worth announcing.
     if (infoAfter.phase.seconds > 0) {
       toast(`${infoAfter.phase.label} — ${Math.round(infoAfter.phase.seconds / 60)} min`, "info");
     }
   }
 
-  if (infoAfter.finished && !prevFinished) celebrate(refs);
+  if (infoAfter.finished && !prevFinished) {
+    celebrate(refs);
+    buzz([30, 60, 30, 60, 90]);
+  }
   if (!infoAfter.finished && prevFinished) clearCelebration(refs);
 
   prevFinished = infoAfter.finished;
+}
+
+// A short buzz when the lesson changes gear, so the phone can stay face down.
+// Silently a no-op where the Vibration API is missing (notably iOS Safari).
+function buzz(pattern) {
+  if (!store.getState().settings.haptics) return;
+  try {
+    navigator.vibrate?.(pattern);
+  } catch (err) {
+    // Some browsers throw when vibrate is blocked; feedback is optional.
+  }
 }
 
 function flashTimerCard() {
@@ -381,8 +404,10 @@ refs.settingsBody.addEventListener("change", (e) => {
   const t = e.target;
   const setting = t.dataset.setting;
   if (setting === "sttMode") store.setSttMode(t.value);
+  else if (setting === "timeStyle") store.setTimeStyle(t.value);
   else if (setting === "phase") setPhaseMinutes(t.dataset.phaseId, t.value);
   else if (setting === "showClosing") store.setShowClosing(t.checked);
+  else if (setting === "haptics") store.setHaptics(t.checked);
 });
 
 // Close menus/modal on Escape, or the export menu on an outside click.

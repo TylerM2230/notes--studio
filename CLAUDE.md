@@ -29,6 +29,7 @@ ES modules require a web server (they do not work over `file://`). `node --check
 - **`fields.js`** — the single definition of the note fields (id, label, placeholder, gating setting) shared by the store, renderer, and controller.
 - **`sprites.js`** — the pixel stickers, defined as character grids and rendered to crisp SVG rects. The app's whole visual language lives here.
 - **`smooth.js`** — a frame-driven interpolation (LERP) loop. CSS transitions animate between two states; this follows a target that keeps moving.
+- **`timeviews.js`** — the three time gauges (ring, minute meter, hourglass). Each takes the same two fractions and declares whether the clock sits inside it (`overlay`) or under it (`stacked`).
 - **`dom.js`** — `el()` element factory and inline SVG line icons.
 
 ### Key design rules
@@ -38,6 +39,7 @@ ES modules require a web server (they do not work over `file://`). `node --check
 - **Local-first.** No runtime CDN for the UI. The only external resource is transformers.js and the Whisper model, loaded lazily on first voice use and cached (transformers.js caches model weights itself).
 - **Width is spent on more content, not longer lines.** Above 1160px the shell grows fluidly to a 1760px cap. The extra room goes to wider roster names, a three-part timer (clock, phases, controls), and note fields that sit side by side on a wide screen. A textarea as wide as the monitor is worse to read, not better — the smoke test asserts a note field stays between 380px and 900px.
 - **Host-agnostic paths.** Every path is relative so the app works from a GitHub Pages subdirectory. `assets.test.js` fails the build on a root-absolute reference.
+- **Interpolate the value, punch the event.** Time passing is both continuous and counted, and the gauges treat it as both: the fill level glides on the LERP loop, and the moment a minute is consumed gets a CSS animation (`punch()`), never an eased transition. A minute is an event, not a value.
 - **Interpolate continuously-changing values; snap discrete ones.** `smooth.js` drives the timer ring and progress bar per animation frame, so they follow a clock that never stops moving. Buttons, hover states, and menus are deliberately excluded — easing a state change makes the interface feel soft rather than mechanical. The clock *text* is also never interpolated: it is always painted from the true value, so the readout cannot lie to look smooth.
 - **The `hidden` attribute must win.** `styles.css` declares `[hidden] { display: none !important }`. Without it, class rules that set `display` (such as `.modal { display: flex }`) outrank the user agent's `[hidden]` rule and dialogs stay visible on every load.
 
@@ -51,7 +53,12 @@ ES modules require a web server (they do not work over `file://`). `node --check
     phases: [{ id, label, seconds }],
     running, elapsedMs, startedAt, tickAt
   },
-  settings: { sttMode: "whisper" | "webspeech" | "off", showClosing: bool }
+  settings: {
+    sttMode: "whisper" | "webspeech" | "off",
+    showClosing: bool,
+    timeStyle: "ring" | "blocks" | "hourglass",
+    haptics: bool           // default true, opt-out
+  }
 }
 ```
 
@@ -70,6 +77,24 @@ The visual language is a **sticker sheet**: chunky 1-bit outlines, flat bright f
 - Custom pixel cursors are built from the same sprites via `spriteDataUri()`.
 
 Celebration (confetti + banner) fires when the timer reaches zero, and is cleared on reset. Phase-change toasts are gated on `timer.running`: rewinding with Reset is not a phase change worth announcing.
+
+## Time display
+
+Three gauges, chosen in Settings and stored as `settings.timeStyle`:
+
+- **ring** — an arc that drains from twelve o'clock, with a pixel head marker on the edge of what is left. Calm and precise.
+- **blocks** — one block per minute, coloured by phase, draining to empty sockets. The lit area is the signal, so it can be judged without reading any individual block. The block being consumed fills from the bottom, giving sub-minute resolution.
+- **hourglass** — stepped cones with sand draining between them and grains falling while running. Evocative; the least exact of the three.
+
+All three read `--phase-color`, so a phase looks the same in the gauge as in the chips.
+
+**Tick feedback.** `createTicker()` fires once per consumed minute. The meter punches the block that was just spent; the ring briefly thickens its stroke; the hourglass nudges. This is the tactile beat of the lesson, and it is deliberately *not* interpolated.
+
+**Urgency.** `--urgency` ramps 0 → 1 across the final five minutes, set on the timer card so descendants inherit it. CSS turns it into a pulse that quickens — `calc(1.5s - var(--urgency) * 1.1s)`. It needs no interpolation of its own: it derives from the clock, so it is already continuous.
+
+**Haptics.** `settings.haptics` (default on, opt-out) vibrates on a phase change, the five-minute warning, and completion. Silently a no-op where the Vibration API is missing, which includes iOS Safari.
+
+Two SVG traps are worth remembering here, both of which cost a debugging round: SVG's three-argument `rotate(a cx cy)` is **not** valid CSS, so it must be set as an attribute; and a CSS `transform` on an element that already carries a `transform` attribute will override it.
 
 ## Background model download
 
@@ -97,7 +122,7 @@ npm run verify        # both
 
 **Integrity tests (`tests/assets.test.js`).** These read the shipped files and assert the invariants that otherwise only surface at runtime: every file referenced by `index.html` exists, every module is listed in the service-worker cache, no path is root-absolute, the manifest is valid, every `.js` file parses, and `styles.css` keeps its `[hidden]` override.
 
-**Smoke test (`scripts/smoke.mjs`).** Serves the app, launches headless Chrome, connects over CDP, and drives the real UI: styling applied, stickers in the SVG namespace, custom cursors, animations running, the settings dialog closed on load, timer countdown, roster/notes/persistence, focus handling, mobile layout at 390×844, dark mode, the completion celebration, toasts, and service-worker registration.
+**Smoke test (`scripts/smoke.mjs`).** Serves the app, launches headless Chrome, connects over CDP, and drives the real UI: styling applied, stickers in the SVG namespace, custom cursors, animations running, the settings dialog closed on load, timer countdown, roster/notes/persistence, focus handling, each time gauge and its tick feedback, the low-time ramp, wide-desktop layout, mobile layout at 390×844, dark mode, the completion celebration, toasts, and service-worker registration.
 
 Assertions about colour are deliberately palette-agnostic (luminance and difference between themes) so a re-skin does not break them.
 

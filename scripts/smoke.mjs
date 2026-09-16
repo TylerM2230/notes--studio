@@ -497,10 +497,16 @@ async function run({ baseUrl, devtoolsPort }) {
     "the dialog receives focus",
     await cdp.eval("return document.activeElement.classList.contains('modal-panel');")
   );
-  report.equal(
+  report.check(
     "the dialog is populated with the current settings",
-    await cdp.eval("return document.querySelectorAll('#settings-body .settings-group').length;"),
-    3
+    await cdp.eval(`
+      const titles = [...document.querySelectorAll(".settings-group-title")]
+        .map(t => t.textContent.trim());
+      return ["Voice input", "Lesson timer", "Time display"].every(t => titles.includes(t));
+    `),
+    await cdp.eval(`
+      return [...document.querySelectorAll(".settings-group-title")].map(t => t.textContent.trim()).join(" | ");
+    `)
   );
 
   await cdp.eval(`
@@ -606,6 +612,170 @@ async function run({ baseUrl, devtoolsPort }) {
     `)
   );
 
+  // -- time gauges ---------------------------------------------------------
+  console.log("\nTime display");
+  const setStyle = (style) => cdp.eval(`
+    const store = await import("./src/store.js");
+    store.setTimeStyle("${style}");
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30)));
+    return true;
+  `);
+
+  await setStyle("ring");
+  report.check(
+    "the ring draws a moving head on the edge of what is left",
+    await cdp.eval(`
+      const head = document.querySelector(".ring-head");
+      const group = head && head.closest(".ring-head-group");
+      const transform = group ? group.getAttribute("transform") || "" : "";
+      return transform.indexOf("rotate(") === 0;
+    `)
+  );
+  // The arc is rotated by an SVG attribute, not a CSS property: SVG's
+  // three-argument rotate() is invalid CSS and is silently dropped.
+  report.check(
+    "the ring arc starts at twelve o'clock",
+    (await cdp.eval("return document.querySelector('.ring-fill').getAttribute('transform') || '';"))
+      .indexOf("rotate(-90") === 0
+  );
+  report.check(
+    "the head sits on the arc's far end, not a quarter turn away",
+    await cdp.eval(`
+      const angleOf = (el) => {
+        const t = el.getAttribute("transform") || "";
+        const open = t.indexOf("(");
+        if (open < 0) return null;
+        const value = parseFloat(t.slice(open + 1));
+        return Number.isFinite(value) ? ((value % 360) + 360) % 360 : null;
+      };
+      const head = angleOf(document.querySelector(".ring-head-group"));
+      const offset = parseFloat(
+        getComputedStyle(document.querySelector(".ring-fill")).strokeDashoffset
+      );
+      const total = 2 * Math.PI * 52;
+      // The arc covers (1 - offset/length) of the circle, so its far end sits
+      // that fraction of 360 degrees clockwise from the top.
+      const arcEnd = ((1 - offset / total) * 360 + 360) % 360;
+      return head !== null && Math.abs(head - arcEnd) < 2;
+    `),
+    await cdp.eval(`
+      const el = document.querySelector(".ring-head-group");
+      return (el && el.getAttribute("transform")) + " vs arc " +
+        (1 - parseFloat(getComputedStyle(document.querySelector(".ring-fill")).strokeDashoffset)
+          / (2 * Math.PI * 52)) * 360;
+    `)
+  );
+
+  await setStyle("blocks");
+  report.check(
+    "the meter lays out one block per minute",
+    await cdp.eval("return document.querySelectorAll('.meter-block').length === 60;")
+  );
+  report.check(
+    "the blocks are coloured by phase",
+    await cdp.eval(`
+      const colours = new Set([...document.querySelectorAll(".meter-block")]
+        .map(b => b.style.getPropertyValue("--phase-color")));
+      return colours.size === 3;
+    `)
+  );
+
+  await setStyle("hourglass");
+  report.check(
+    "the hourglass has both chambers, a neck, and falling grains",
+    await cdp.eval(`
+      const svg = document.querySelector(".hourglass");
+      return !!svg
+        && svg.querySelectorAll(".hourglass-glass").length === 3
+        && svg.querySelectorAll(".hourglass-grain").length === 5
+        && svg.querySelectorAll(".hourglass-sand").length === 2;
+    `)
+  );
+
+  // -- punchiness ----------------------------------------------------------
+  console.log("\nTick feedback");
+  await setStyle("blocks");
+  await cdp.eval(`
+    const store = await import("./src/store.js");
+    window.__gaugePhases = store.getState().timer.phases.map(p => ({ ...p }));
+    store.setPhaseSeconds("warmup", 4);
+    store.setPhaseSeconds("main", 0);
+    store.setPhaseSeconds("wrapup", 0);
+    document.querySelector('[data-action="reset"]').click();
+  `);
+  await sleep(80);
+  await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').click();");
+
+  // A 4-second lesson means a "minute" turns over roughly every 66ms, so the
+  // punch is easy to observe rather than a matter of luck.
+  const punches = await cdp.eval(`
+    let seen = 0;
+    const deadline = performance.now() + 900;
+    while (performance.now() < deadline) {
+      seen = Math.max(seen, document.querySelectorAll(".meter-block.is-ticking").length);
+      await new Promise(r => requestAnimationFrame(r));
+    }
+    return seen;
+  `);
+  report.check("consuming a minute punches that block", punches > 0, `saw ${punches} ticking blocks`);
+
+  report.check(
+    "the punch is an animation, not an interpolated value",
+    await cdp.eval(`
+      const style = [...document.styleSheets]
+        .flatMap(s => { try { return [...s.cssRules]; } catch { return []; } })
+        .find(r => r.name === "block-punch");
+      return !!style;
+    `)
+  );
+
+  await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').click();");
+  await cdp.eval("return document.querySelector('[data-action=\"reset\"]').click();");
+
+  // Restore the real lesson before measuring the low-time ramp, or the maths
+  // below would be done against the four-second test lesson.
+  await cdp.eval(`
+    const store = await import("./src/store.js");
+    for (const phase of window.__gaugePhases) store.setPhaseSeconds(phase.id, phase.seconds);
+    document.querySelector('[data-action="reset"]').click();
+  `);
+  await sleep(120);
+
+  // -- urgency -------------------------------------------------------------
+  console.log("\nLow-time ramp");
+  const urgency = await cdp.eval(`
+    const store = await import("./src/store.js");
+    const timer = store.getState().timer;
+    const total = timer.phases.reduce((sum, p) => sum + p.seconds * 1000, 0);
+    store.patchTimer({ elapsedMs: total - 150000, running: false }); // 2:30 left
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 60)));
+    const gauge = document.querySelector(".timer-gauge");
+    return {
+      value: parseFloat(getComputedStyle(gauge).getPropertyValue("--urgency")),
+      low: document.querySelector(".timer-card").classList.contains("is-low"),
+      heartRate: getComputedStyle(document.querySelector(".timer-gauge")).animationDuration,
+    };
+  `);
+  report.check("the card enters its low-time state", urgency.low);
+  report.check(
+    "urgency is a continuous ramp, partly through at 2:30 left",
+    urgency.value > 0.2 && urgency.value < 0.95,
+    `--urgency is ${urgency.value}`
+  );
+  report.check(
+    "the low-time wobble quickens with urgency",
+    urgency.heartRate !== "none" && parseFloat(urgency.heartRate) < 1.1,
+    `animation-duration is ${urgency.heartRate}`
+  );
+
+  await cdp.eval(`
+    const store = await import("./src/store.js");
+    store.patchTimer({ elapsedMs: 0, running: false });
+    store.setTimeStyle("ring");
+    document.querySelector('[data-action="reset"]').click();
+  `);
+  await sleep(120);
+
   // -- wide desktop --------------------------------------------------------
   console.log("\nWide desktop (1600x1000)");
   await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -622,7 +792,7 @@ async function run({ baseUrl, devtoolsPort }) {
       noteWidth: Math.round(box(".note-fields textarea").width),
       fieldColumns: getComputedStyle(document.querySelector(".note-fields"))
         .gridTemplateColumns.split(" ").filter(c => parseFloat(c) > 1).length,
-      clockRight: Math.round(box(".timer-ring").right),
+      clockRight: Math.round(box(".timer-gauge").right),
       controlsLeft: Math.round(box(".timer-controls").left),
       startWidth: Math.round(box('[data-action="start-pause"]').width),
     };

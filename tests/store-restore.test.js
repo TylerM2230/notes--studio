@@ -61,7 +61,7 @@ test("a saved session round-trips students, notes, and settings", async () => {
   const store = await loadWith({
     students: [student({ warmUp: "Fast start", done: true })],
     activeStudentId: "s1",
-    settings: { sttMode: "off", showClosing: true },
+    settings: { sttMode: "off", showClosing: true, timeStyle: "hourglass", haptics: false },
     timer: { phases: [{ id: "main", label: "Main", seconds: 300 }], elapsedMs: 5000 },
   });
 
@@ -70,7 +70,12 @@ test("a saved session round-trips students, notes, and settings", async () => {
   assert.equal(state.students[0].warmUp, "Fast start");
   assert.equal(state.students[0].done, true);
   assert.equal(state.activeStudentId, "s1");
-  assert.deepEqual(state.settings, { sttMode: "off", showClosing: true });
+  assert.deepEqual(state.settings, {
+    sttMode: "off",
+    showClosing: true,
+    timeStyle: "hourglass",
+    haptics: false,
+  });
   assert.equal(state.timer.elapsedMs, 5000);
   assert.equal(state.timer.phases[0].seconds, 300);
 });
@@ -116,6 +121,19 @@ test("missing student fields are filled in with defaults", async () => {
 test("non-boolean done values are coerced to false", async () => {
   const store = await loadWith({ students: [student({ done: "yes" })] });
   assert.equal(store.getState().students[0].done, false);
+});
+
+test("haptics default on and can be switched off", async () => {
+  const fresh = await loadWith({});
+  assert.equal(fresh.getState().settings.haptics, true, "an absent setting means on");
+
+  const off = await loadWith({ settings: { haptics: false } });
+  assert.equal(off.getState().settings.haptics, false);
+});
+
+test("an unknown time display falls back to the default", async () => {
+  const store = await loadWith({ settings: { timeStyle: "interpretive-dance" } });
+  assert.equal(store.getState().settings.timeStyle, "ring");
 });
 
 test("an unknown speech mode falls back to the default", async () => {

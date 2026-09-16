@@ -7,7 +7,7 @@ Everything runs in the browser on your device. No account, no server, no build s
 ## Features
 
 - **Students for the day** — add names one at a time, or paste a whole class list (one per line, or comma/semicolon separated).
-- **Visual timer** — a 60-minute countdown split into Warm Up / Main Activity / Wrap-up phases, with a progress ring and a low-time warning. Phase durations are configurable.
+- **Visual timer** — a 60-minute countdown split into Warm Up / Main Activity / Wrap-up phases, with a low-time warning. Pick how time is shown in Settings: a **progress ring**, a **minute meter** (one block per minute, coloured by phase), or an **hourglass**. Phase durations are configurable.
 - **Focused notes** — two clearly separated areas per student: **Warm Up** and **Main Activity** (plus an optional **Closing** field you can enable in Settings).
 - **Speech-to-text** — transcribe into any notes field:
   - **Whisper (local)** — recommended. Runs fully on-device with punctuation; the model (~75 MB) downloads once, in the background, and is then cached. Its progress shows quietly in the footer while it runs, and in Settings afterwards.
@@ -91,6 +91,7 @@ The `.github/`, `tests/`, and `scripts/` directories are development-only and do
 │   ├── fields.js         # the shared note-field definition
 │   ├── sprites.js        # pixel-art stickers, defined as character grids
 │   ├── smooth.js         # frame-driven interpolation for the timer
+│   ├── timeviews.js      # the three time gauges
 │   └── dom.js            # small DOM + SVG-icon helpers
 ├── tests/                # unit + integrity tests (node:test)
 └── scripts/smoke.mjs     # end-to-end browser smoke test
