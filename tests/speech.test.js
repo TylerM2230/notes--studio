@@ -4,7 +4,10 @@
 
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mixdownToMono, resampleLinear, pickMimeType } from "../src/speech.js";
+import {
+  mixdownToMono, resampleLinear, pickMimeType,
+  aggregateProgress, mergeProgress, getModelState, onModelState, prewarmIsAllowed,
+} from "../src/speech.js";
 
 afterEach(() => {
   delete globalThis.MediaRecorder;
@@ -101,4 +104,91 @@ test("pickMimeType falls back to mp4 for Safari-style support", () => {
 test("pickMimeType returns an empty string when nothing is supported", () => {
   globalThis.MediaRecorder = { isTypeSupported: () => false };
   assert.equal(pickMimeType(), "");
+});
+
+// --- model download progress -----------------------------------------------
+
+test("aggregateProgress sums the per-file byte counters", () => {
+  const files = new Map([
+    ["config.json", { loaded: 500, total: 500 }],
+    ["model.onnx", { loaded: 30_000_000, total: 60_000_000 }],
+  ]);
+  const progress = aggregateProgress(files);
+
+  assert.equal(progress.loaded, 30_000_500);
+  assert.equal(progress.total, 60_000_500);
+  assert.ok(Math.abs(progress.fraction - 0.4999) < 0.001);
+});
+
+test("aggregateProgress reports nothing for an empty download", () => {
+  assert.deepEqual(aggregateProgress(new Map()), { loaded: 0, total: 0, fraction: 0 });
+});
+
+test("aggregateProgress never exceeds 100%", () => {
+  const files = new Map([["model.onnx", { loaded: 999, total: 100 }]]);
+  assert.equal(aggregateProgress(files).fraction, 1);
+});
+
+test("mergeProgress ignores events that carry no byte counts", () => {
+  const files = new Map();
+  assert.equal(mergeProgress(files, { status: "done", file: "model.onnx" }), null);
+  assert.equal(mergeProgress(files, { status: "progress" }), null);
+  assert.equal(mergeProgress(files, { status: "progress", file: "x", loaded: 1 }), null);
+  assert.equal(mergeProgress(files, { status: "progress", file: "x", loaded: 1, total: 0 }), null);
+  assert.equal(mergeProgress(files, undefined), null);
+  assert.equal(files.size, 0, "nothing should be recorded from an unusable event");
+});
+
+test("mergeProgress folds successive events for the same file", () => {
+  const files = new Map();
+  mergeProgress(files, { status: "progress", file: "m.onnx", loaded: 10, total: 100 });
+  const second = mergeProgress(files, { status: "progress", file: "m.onnx", loaded: 40, total: 100 });
+
+  assert.equal(second.loaded, 40);
+  assert.equal(second.fraction, 0.4);
+  assert.equal(files.size, 1, "the same file must not be counted twice");
+});
+
+test("a file counter that restarts does not move the bar backwards", () => {
+  const files = new Map();
+  mergeProgress(files, { status: "progress", file: "m.onnx", loaded: 80, total: 100 });
+  const after = mergeProgress(files, { status: "progress", file: "m.onnx", loaded: 5, total: 100 });
+
+  assert.equal(after.loaded, 80);
+});
+
+test("new files joining the download do not shrink the reported total", () => {
+  const files = new Map();
+  mergeProgress(files, { status: "progress", file: "a.onnx", loaded: 50, total: 100 });
+  const withSecond = mergeProgress(files, {
+    status: "progress", file: "b.onnx", loaded: 0, total: 100,
+  });
+
+  assert.equal(withSecond.total, 200);
+  assert.equal(withSecond.loaded, 50);
+});
+
+test("model state starts idle and listeners fire immediately", () => {
+  assert.equal(getModelState().status, "idle");
+
+  const seen = [];
+  const unsubscribe = onModelState((state) => seen.push(state.status));
+  assert.deepEqual(seen, ["idle"], "a listener is called with the current state at once");
+
+  unsubscribe();
+});
+
+test("unsubscribed listeners stop receiving updates", () => {
+  const seen = [];
+  const unsubscribe = onModelState(() => seen.push(1));
+  const before = seen.length;
+  unsubscribe();
+  assert.equal(seen.length, before);
+});
+
+test("prewarming is skipped when the connection asks to save data", () => {
+  assert.equal(prewarmIsAllowed({ saveData: true }), false);
+  assert.equal(prewarmIsAllowed({ saveData: false }), true);
+  assert.equal(prewarmIsAllowed(undefined), true, "unknown connections get the download");
+  assert.equal(prewarmIsAllowed({}), true);
 });

@@ -1075,10 +1075,18 @@ input[type="number"] {
   margin-top: 8px;
 }
 
+.footer-status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
 .save-status {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex: none;
   font-family: var(--font-ui);
   font-size: 0.72rem;
   font-weight: 700;
@@ -1093,6 +1101,102 @@ input[type="number"] {
 
 .save-status.is-saving .sprite-cd {
   animation: spin-cd 900ms linear infinite;
+}
+
+/* --- background model download --------------------------------------------- */
+
+/* Answers "what is it doing?" without asking for attention: no modal, no
+   toast, no layout shift when it finishes. It is absent until there is
+   something to report. */
+.model-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 10px;
+  border: 2px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--surface);
+  font-family: var(--font-ui);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  animation: pop-in 180ms ease-out;
+}
+
+.model-status-icon {
+  animation: spin-cd 1.6s linear infinite;
+}
+
+.model-status.is-ready {
+  border-color: var(--ok);
+  background: var(--mint-soft);
+  color: var(--ok);
+}
+
+.model-status.is-ready .model-status-icon,
+.model-status.is-error .model-status-icon {
+  animation: none;
+}
+
+.model-status.is-error {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.model-status-label {
+  white-space: nowrap;
+}
+
+.model-bar {
+  width: 64px;
+  height: 10px;
+  flex: none;
+  border: 2px solid var(--outline);
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.model-bar-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  background-color: var(--accent);
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.45) 0 1px,
+    transparent 1px 6px
+  );
+  /* A download advances in coarse jumps; easing the bar keeps it from
+     stuttering without pretending the percentage is smoother than it is. */
+  transition: width 260ms linear;
+}
+
+.model-status.is-loading .model-status-text {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  min-width: 3.2ch;
+  text-align: right;
+}
+
+.model-status.is-ready .model-status-text,
+.model-status.is-error .model-status-text {
+  white-space: nowrap;
+}
+
+.model-detail {
+  margin: 2px 0 0 32px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.model-detail.is-loading {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 /* --- toasts ---------------------------------------------------------------- */
@@ -1553,6 +1657,16 @@ input[type="number"] {
 
   .app-actions .btn span {
     display: none;
+  }
+
+  .model-status-label,
+  .model-status.is-ready .model-status-text,
+  .model-status.is-error .model-status-text {
+    display: none;
+  }
+
+  .model-bar {
+    width: 44px;
   }
 
   .app-actions .btn {

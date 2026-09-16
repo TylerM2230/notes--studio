@@ -9,21 +9,17 @@
 
 import { el, clear, icon, svgEl } from "./dom.js";
 import { sprite } from "./sprites.js";
-import { formatClock, elapsedNow, phaseInfo } from "./timer.js";
+import { formatClock, fractions as timerFractions } from "./timer.js";
 import { sessionDateLabel } from "./export.js";
 import { visibleNoteFields, hasNotes } from "./fields.js";
 
 // Each phase gets its own colour so the timer reads as a sequence rather than a
 // single countdown. Unknown phases fall back to the accent.
 const PHASE_STYLES = {
-  warmup: { "--phase-color": "var(--sky)", "--chip-ink": "var(--ink-on-bright)" },
-  main: { "--phase-color": "var(--mint)", "--chip-ink": "var(--ink-on-bright)" },
-  wrapup: { "--phase-color": "var(--pink)", "--chip-ink": "var(--ink-on-bright)" },
+  warmup: { color: "var(--sky)", ink: "var(--ink-on-bright)" },
+  main: { color: "var(--mint)", ink: "var(--ink-on-bright)" },
+  wrapup: { color: "var(--pink)", ink: "var(--ink-on-bright)" },
 };
-
-function phaseStyle(phase) {
-  return PHASE_STYLES[phase?.id] || { "--phase-color": "var(--accent)", "--chip-ink": "var(--accent-ink)" };
-}
 
 // --- shell -----------------------------------------------------------------
 
@@ -102,8 +98,20 @@ export function mountShell(root) {
     scenery("bush", "flower", "cloud"),
 
     el("footer", { class: "app-footer" },
-      el("span", { class: "save-status", id: "save-status" },
-        sprite("cd", { scale: 2 }), el("span", { class: "save-text" }, "Saved")),
+      el("div", { class: "footer-status" },
+        el("span", { class: "save-status", id: "save-status" },
+          sprite("cd", { scale: 2 }), el("span", { class: "save-text" }, "Saved")),
+        // The speech model downloads in the background, so its progress lives
+        // here: present enough to answer "what is it doing?", quiet enough to
+        // ignore, and absent until there is something to report.
+        el("span", { class: "model-status", id: "model-status", hidden: true },
+          sprite("cd", { scale: 2, className: "model-status-icon" }),
+          el("span", { class: "model-status-label" }, "Speech model"),
+          el("span", { class: "model-bar", "aria-hidden": "true" },
+            el("span", { class: "model-bar-fill", id: "model-bar-fill" })),
+          el("span", { class: "model-status-text", id: "model-status-text" }),
+        )
+      ),
       el("button", {
         class: "btn btn-danger-ghost", "data-action": "clear", type: "button", disabled: true,
       }, icon("trash", 16), el("span", {}, "Clear session"))
@@ -146,6 +154,9 @@ export function mountShell(root) {
   refs.settingsButton = shell.querySelector('[data-action="settings"]');
   refs.exportButton = shell.querySelector('[data-action="export"]');
   refs.exportMenu = shell.querySelector('[data-menu="export"]');
+  refs.modelStatus = shell.querySelector("#model-status");
+  refs.modelBarFill = shell.querySelector("#model-bar-fill");
+  refs.modelStatusText = shell.querySelector("#model-status-text");
   refs.clearButton = shell.querySelector('[data-action="clear"]');
   refs.toastRoot = shell.querySelector("#toast-root");
   refs.confetti = shell.querySelector("#confetti");
@@ -157,89 +168,180 @@ export function mountShell(root) {
 
 // --- timer -----------------------------------------------------------------
 
-function ringSvg(fraction, phase) {
-  const R = 52;
-  const C = 2 * Math.PI * R;
-  return svgEl("svg", { class: "ring", viewBox: "0 0 120 120", "aria-hidden": "true" },
-    svgEl("circle", { class: "ring-track", cx: 60, cy: 60, r: R }),
-    svgEl("circle", {
-      class: "ring-fill",
-      cx: 60, cy: 60, r: R,
-      style: {
-        strokeDasharray: C,
-        strokeDashoffset: C * (1 - fraction),
-        transform: "rotate(-90 60 60)",
-      },
-    })
-  );
+// The timer is built once and then painted. Rebuilding it four times a second
+// (once per store tick) would throw away the DOM nodes the interpolation loop
+// is animating, so `renderTimer` only rebuilds when the phase shape changes
+// and `paintTimer` writes just the properties that move.
+
+const RING_RADIUS = 52;
+const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
+const LOW_TIME_MS = 5 * 60 * 1000;
+
+let timerView = null;
+
+function timerShapeKey(timer) {
+  return timer.phases.map((p) => `${p.id}:${p.label}:${p.seconds}`).join("|");
 }
 
-export function renderTimer(refs, state) {
-  const timer = state.timer;
-  const elapsed = elapsedNow(timer);
-  const info = phaseInfo(timer, elapsed);
-  const remainingMs = Math.max(0, info.total - info.totalElapsedMs);
-  const fraction = info.total > 0 ? remainingMs / info.total : 0;
-  const low = remainingMs > 0 && remainingMs < 5 * 60 * 1000;
-  const style = phaseStyle(info.phase);
+function phaseColors(phase) {
+  const style = PHASE_STYLES[phase?.id];
+  return style
+    ? { color: style.color, ink: style.ink }
+    : { color: "var(--accent)", ink: "var(--accent-ink)" };
+}
 
+function buildTimerView(refs, state) {
+  const phases = state.timer.phases;
   const root = clear(refs.timer);
 
-  refs.timerCard.classList.toggle("is-low", low);
-  refs.timerCard.classList.toggle("is-running", timer.running);
-  refs.timerCard.classList.toggle("is-finished", info.finished);
+  const ringFill = svgEl("circle", {
+    class: "ring-fill",
+    cx: 60, cy: 60, r: RING_RADIUS,
+    style: {
+      strokeDasharray: RING_LENGTH,
+      strokeDashoffset: RING_LENGTH,
+      transform: "rotate(-90 60 60)",
+    },
+  });
 
-  root.appendChild(el("div", { class: "timer", style },
+  const remaining = el("div", { class: "timer-remaining" });
+  const alert = el("span", { class: "timer-alert" });
+  const phaseText = el("span", { class: "timer-phase-text" });
+  const progressFill = el("div", { class: "progress-fill" });
+  const progressBar = el("div", {
+    class: "progress", role: "progressbar",
+    "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": 0,
+    "aria-label": "Lesson progress",
+  }, progressFill);
+
+  const startIcon = el("span", { class: "btn-icon" });
+  const startLabel = el("span", {});
+  const startButton = el("button", {
+    class: "btn btn-primary", "data-action": "start-pause", type: "button",
+  }, startIcon, startLabel);
+
+  const chips = phases.map((phase) => {
+    const colors = phaseColors(phase);
+    return el("span", {
+      class: "phase-chip",
+      style: { "--phase-color": colors.color, "--chip-ink": colors.ink },
+    },
+      el("span", { class: "phase-chip-name" }, phase.label),
+      el("span", { class: "phase-chip-time" }, formatClock(phase.seconds * 1000)),
+    );
+  });
+
+  const timer = el("div", { class: "timer" },
     el("div", { class: "timer-ring" },
-      ringSvg(fraction, info.phase),
+      svgEl("svg", { class: "ring", viewBox: "0 0 120 120", "aria-hidden": "true" },
+        svgEl("circle", { class: "ring-track", cx: 60, cy: 60, r: RING_RADIUS }),
+        ringFill
+      ),
       el("div", { class: "timer-time" },
-        el("div", { class: "timer-remaining" }, formatClock(remainingMs)),
-        el("div", { class: "timer-phase-label" },
-          low ? sprite("mushroom", { scale: 2, className: "timer-alert" }) : null,
-          info.finished ? "Done" : info.phase.label,
-        ),
+        remaining,
+        el("div", { class: "timer-phase-label" }, alert, phaseText),
       )
     ),
-
     el("div", { class: "timer-detail" },
-      el("div", { class: "phase-chips" },
-        timer.phases.map((p, i) =>
-          el("span", {
-            class: "phase-chip" +
-              (i === info.index && !info.finished ? " is-active" : "") +
-              (i < info.index || info.finished ? " is-past" : ""),
-            style: phaseStyle(p),
-          },
-            el("span", { class: "phase-chip-name" }, p.label),
-            el("span", { class: "phase-chip-time" }, formatClock(p.seconds * 1000)),
-          )
-        )
-      ),
+      el("div", { class: "phase-chips" }, chips),
       el("div", { class: "progress-row" },
         sprite("heart", { scale: 2, className: "progress-heart" }),
-        el("div", {
-          class: "progress", role: "progressbar",
-          "aria-valuemin": 0, "aria-valuemax": 100,
-          "aria-valuenow": Math.round(info.totalFraction * 100),
-          "aria-label": "Lesson progress",
-        },
-          el("div", { class: "progress-fill", style: { width: `${info.totalFraction * 100}%` } })
-        )
+        progressBar
       ),
       el("div", { class: "timer-controls" },
-        el("button", {
-          class: "btn btn-primary", "data-action": "start-pause", type: "button",
-          disabled: info.finished,
-        },
-          sprite(timer.running ? "pause" : "play", { scale: 2, colors: { K: "#ffffff", Y: "#ffffff" } }),
-          el("span", {}, timer.running ? "Pause" : "Start"),
-        ),
+        startButton,
         el("button", { class: "btn btn-ghost", "data-action": "reset", type: "button" },
           icon("reset", 16), el("span", {}, "Reset"),
         ),
       ),
     )
-  ));
+  );
+
+  root.appendChild(timer);
+
+  timerView = {
+    key: timerShapeKey(state.timer),
+    root: timer,
+    ringFill,
+    remaining,
+    alert,
+    phaseText,
+    progressFill,
+    progressBar,
+    chips,
+    startButton,
+    startIcon,
+    startLabel,
+    phaseId: null,
+    running: null,
+    finished: null,
+    low: null,
+  };
+  return timerView;
+}
+
+// `fractions` lets the caller substitute interpolated values for the ring and
+// the progress bar. Everything else — most importantly the clock text — is
+// always painted from the true value, so the readout never lies to look smooth.
+export function paintTimer(refs, state, fractions) {
+  const view = timerView;
+  if (!view) return;
+
+  const timer = state.timer;
+  const { info, remainingMs, ring: trueRing, progress: trueProgress } = timerFractions(timer);
+  const low = remainingMs > 0 && remainingMs < LOW_TIME_MS;
+  const colors = phaseColors(info.phase);
+
+  view.ringFill.style.strokeDashoffset = String(
+    RING_LENGTH * (1 - (fractions?.ring ?? trueRing))
+  );
+  view.remaining.textContent = formatClock(remainingMs);
+  view.progressFill.style.width = `${(fractions?.progress ?? trueProgress) * 100}%`;
+  view.progressBar.setAttribute("aria-valuenow", String(Math.round(trueProgress * 100)));
+
+  if (view.phaseId !== info.phase.id) {
+    view.phaseId = info.phase.id;
+    view.root.style.setProperty("--phase-color", colors.color);
+    view.phaseText.textContent = info.finished ? "Done" : info.phase.label;
+    // The fill colour rides the same custom property, so let CSS transition it
+    // across the phase boundary rather than snapping.
+    view.progressFill.style.setProperty("--phase-color", colors.color);
+  }
+
+  if (view.low !== low) {
+    view.low = low;
+    clear(view.alert);
+    if (low) view.alert.appendChild(sprite("mushroom", { scale: 2 }));
+  }
+
+  if (view.running !== timer.running) {
+    view.running = timer.running;
+    clear(view.startIcon).appendChild(
+      sprite(timer.running ? "pause" : "play", {
+        scale: 2,
+        colors: { K: "#ffffff", Y: "#ffffff" },
+      })
+    );
+    view.startLabel.textContent = timer.running ? "Pause" : "Start";
+  }
+
+  view.startButton.disabled = info.finished;
+
+  view.chips.forEach((chip, i) => {
+    chip.classList.toggle("is-active", i === info.index && !info.finished);
+    chip.classList.toggle("is-past", i < info.index || info.finished);
+  });
+
+  refs.timerCard.classList.toggle("is-low", low);
+  refs.timerCard.classList.toggle("is-running", timer.running);
+  refs.timerCard.classList.toggle("is-finished", info.finished);
+}
+
+export function renderTimer(refs, state, fractions) {
+  if (!timerView || timerView.key !== timerShapeKey(state.timer)) {
+    buildTimerView(refs, state);
+  }
+  paintTimer(refs, state, fractions);
 }
 
 // --- roster ----------------------------------------------------------------
@@ -372,7 +474,8 @@ export function renderSettings(refs, state) {
 
   body.appendChild(el("div", { class: "settings-group" },
     el("h3", { class: "settings-group-title" }, sprite("mic", { scale: 2, colors: { L: null, K: "currentColor" } }), "Voice input"),
-    radioRow("sttMode", "whisper", "Whisper (local)", "Private and more accurate; downloads a model on first use.", settings.sttMode === "whisper"),
+    radioRow("sttMode", "whisper", "Whisper (local)", "Private and more accurate. Runs entirely on this device.", settings.sttMode === "whisper"),
+    el("p", { class: "model-detail", id: "model-detail" }),
     radioRow("sttMode", "webspeech", "Browser (online)", "No download, but audio is processed by a third-party service.", settings.sttMode === "webspeech"),
     radioRow("sttMode", "off", "Off", "Disable voice input entirely.", settings.sttMode === "off"),
   ));
@@ -453,6 +556,54 @@ export function clearCelebration(refs) {
   clear(refs.confetti);
   clear(refs.celebration);
   refs.celebration.hidden = true;
+}
+
+// --- model download status -------------------------------------------------
+
+const MODEL_COPY = {
+  idle: { text: "", detail: "Not downloaded yet. It starts automatically." },
+  loading: { text: "", detail: "" },
+  ready: { text: "Ready", detail: "On this device. Works offline." },
+  error: { text: "Unavailable", detail: "Could not download. It will retry when you record." },
+};
+
+// Deliberately quiet: a background download should be legible in a glance and
+// never demand attention. Progress is a percentage and a segmented bar; the
+// finish state is announced once and then withdrawn.
+export function renderModelStatus(refs, model) {
+  const copy = MODEL_COPY[model.status] || MODEL_COPY.idle;
+  const percent = Math.round(model.fraction * 100);
+
+  refs.modelStatus.hidden = model.status === "idle";
+  refs.modelStatus.classList.toggle("is-loading", model.status === "loading");
+  refs.modelStatus.classList.toggle("is-ready", model.status === "ready");
+  refs.modelStatus.classList.toggle("is-error", model.status === "error");
+
+  if (model.status === "loading") {
+    refs.modelStatusText.textContent = `${percent}%`;
+    refs.modelBarFill.style.width = `${percent}%`;
+    refs.modelStatus.setAttribute("role", "progressbar");
+    refs.modelStatus.setAttribute("aria-valuemin", "0");
+    refs.modelStatus.setAttribute("aria-valuemax", "100");
+    refs.modelStatus.setAttribute("aria-valuenow", String(percent));
+    refs.modelStatus.setAttribute(
+      "aria-label",
+      `Downloading the speech model, ${percent} percent`
+    );
+  } else {
+    refs.modelStatusText.textContent = copy.text;
+    refs.modelStatus.removeAttribute("role");
+    refs.modelStatus.removeAttribute("aria-valuenow");
+    refs.modelStatus.setAttribute("aria-label", `Speech model: ${copy.text}`);
+  }
+
+  // Queried rather than cached: the settings body is rebuilt on every open.
+  const detail = refs.settingsBody?.querySelector("#model-detail");
+  if (detail) {
+    detail.textContent =
+      model.status === "loading" ? `Downloading… ${percent}%` : copy.detail;
+    detail.classList.toggle("is-loading", model.status === "loading");
+  }
 }
 
 // --- toast -----------------------------------------------------------------

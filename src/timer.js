@@ -63,6 +63,20 @@ export function phaseInfo(timer, elapsedMs) {
   };
 }
 
+// The two fractions the UI animates, derived together so the ring and the
+// progress bar can never disagree about how far through the lesson is.
+// `ring` counts down (1 → 0 remaining); `progress` counts up (0 → 1 elapsed).
+export function fractions(timer, elapsedMs = elapsedNow(timer)) {
+  const info = phaseInfo(timer, elapsedMs);
+  const remainingMs = Math.max(0, info.total - info.totalElapsedMs);
+  return {
+    info,
+    remainingMs,
+    ring: info.total > 0 ? remainingMs / info.total : 0,
+    progress: info.totalFraction,
+  };
+}
+
 export function startTimer() {
   const t = getState().timer;
   if (t.running) return;

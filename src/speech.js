@@ -14,7 +14,107 @@ const TRANSFORMERS_URL =
 const WHISPER_MODEL = "onnx-community/whisper-base.en";
 const SAMPLE_RATE = 16000;
 
+// --- model download --------------------------------------------------------
+//
+// The weights are ~75 MB, so the download is started at boot and its progress
+// is observable rather than hidden behind the first recording. Everything here
+// is module-level because the pipeline is shared: loading it twice is
+// pointless, and a second caller should join the download in flight.
+
 let whisperPipelinePromise = null;
+const whisperFiles = new Map(); // file -> { loaded, total }
+const modelListeners = new Set();
+
+let modelState = { status: "idle", fraction: 0, loaded: 0, total: 0 };
+
+// Sums the per-file byte counters the loader reports. Pure, so it can be
+// tested without downloading anything.
+export function aggregateProgress(files) {
+  let loaded = 0;
+  let total = 0;
+  for (const file of files.values()) {
+    loaded += file.loaded;
+    total += file.total;
+  }
+  // The denominator grows as the loader discovers new files, and the small
+  // config/tokenizer files finish long before the ONNX weights start. Clamping
+  // keeps the reported fraction from running backwards.
+  const fraction = total > 0 ? Math.min(1, loaded / total) : 0;
+  return { loaded, total, fraction };
+}
+
+export function getModelState() {
+  return modelState;
+}
+
+// Calls back immediately with the current state, then on every change.
+export function onModelState(listener) {
+  modelListeners.add(listener);
+  listener(modelState);
+  return () => modelListeners.delete(listener);
+}
+
+function setModelState(patch) {
+  modelState = { ...modelState, ...patch };
+  for (const listener of modelListeners) listener(modelState);
+}
+
+// Folds one loader progress event into the per-file byte counters and returns
+// the new totals, or null when the event carries nothing usable. Exported so
+// the accounting can be tested without a 75 MB download.
+export function mergeProgress(files, event) {
+  if (event?.status !== "progress" || !event.file) return null;
+  const loaded = Number(event.loaded);
+  const total = Number(event.total);
+  if (!Number.isFinite(loaded) || !Number.isFinite(total) || total <= 0) return null;
+
+  // Per-file counters can restart or arrive out of order; the largest value
+  // seen is the truth, so the bar never runs backwards mid-file.
+  const previous = files.get(event.file);
+  files.set(event.file, {
+    loaded: Math.max(previous?.loaded ?? 0, loaded),
+    total: Math.max(previous?.total ?? 0, total),
+  });
+  return aggregateProgress(files);
+}
+
+function handleWhisperProgress(event) {
+  const progress = mergeProgress(whisperFiles, event);
+  if (progress) setModelState({ status: "loading", ...progress });
+}
+
+// Starts (or joins) the download. Safe to call repeatedly; never rejects, so a
+// caller can fire it off and forget it.
+export function loadWhisper() {
+  if (whisperPipelinePromise) return whisperPipelinePromise;
+
+  setModelState({ status: "loading", fraction: 0, loaded: 0, total: 0 });
+
+  whisperPipelinePromise = (async () => {
+    const mod = await import(TRANSFORMERS_URL);
+    const pipeline = await mod.pipeline("automatic-speech-recognition", WHISPER_MODEL, {
+      progress_callback: handleWhisperProgress,
+    });
+    setModelState({ status: "ready", fraction: 1 });
+    return pipeline;
+  })();
+
+  whisperPipelinePromise.catch(() => {
+    // Allow a retry on the next attempt, and do not leave a half-built cache.
+    whisperPipelinePromise = null;
+    whisperFiles.clear();
+    setModelState({ status: "error", fraction: 0, loaded: 0, total: 0 });
+  });
+
+  return whisperPipelinePromise;
+}
+
+// Downloading ~75 MB uninvited on a metered connection is hostile, and
+// Save-Data is an explicit request not to. Browsers without the Network
+// Information API report nothing, so they get the download.
+export function prewarmIsAllowed(connection = globalThis.navigator?.connection) {
+  return connection?.saveData !== true;
+}
 
 export function createSpeechController({ onResult, onStatus }) {
   let mode = "off";
@@ -144,8 +244,16 @@ export function createSpeechController({ onResult, onStatus }) {
   async function handleWhisperStop() {
     try {
       const blob = new Blob(chunks, { type: recMimeType || "audio/webm" });
-      setStatus({ state: "transcribing" });
-      const transcriber = await loadWhisper(setStatus);
+      // The model may still be downloading; say so rather than showing a
+      // "transcribing" state that appears to hang.
+      setStatus({
+        state: "transcribing",
+        message:
+          getModelState().status === "ready"
+            ? "Transcribing…"
+            : "Waiting for the speech model…",
+      });
+      const transcriber = await loadWhisper();
       const audio = await decodeBlobToMono(blob, SAMPLE_RATE);
       const output = await transcriber(audio);
       const text = (typeof output === "string" ? output : output?.text || "").trim();
@@ -166,32 +274,20 @@ export function createSpeechController({ onResult, onStatus }) {
     }
   }
 
-  return { setMode, getMode, isRecording, start, stop, cancel };
-}
-
-// --- Whisper ---------------------------------------------------------------
-
-async function loadWhisper(onStatus) {
-  if (!whisperPipelinePromise) {
-    whisperPipelinePromise = (async () => {
-      const mod = await import(TRANSFORMERS_URL);
-      return mod.pipeline("automatic-speech-recognition", WHISPER_MODEL, {
-        progress_callback: (p) => {
-          if (p?.status === "progress" && typeof p.progress === "number") {
-            onStatus({
-              state: "loading",
-              message: `Downloading speech model ${Math.round(p.progress)}%`,
-            });
-          }
-        },
-      });
-    })();
-    whisperPipelinePromise.catch(() => {
-      whisperPipelinePromise = null; // allow retry after a failure
-    });
+  // Starts the model download in the background. Failures are deliberately
+  // silent: this is speculative work, and the error belongs at the moment the
+  // user actually asks for a transcription.
+  function prewarm() {
+    if (mode !== "whisper") return false;
+    if (getModelState().status !== "idle") return false;
+    loadWhisper().catch(() => {});
+    return true;
   }
-  return whisperPipelinePromise;
+
+  return { setMode, getMode, isRecording, start, stop, cancel, prewarm };
 }
+
+// --- audio ----------------------------------------------------------------
 
 export async function decodeBlobToMono(blob, targetRate) {
   const arrayBuffer = await blob.arrayBuffer();

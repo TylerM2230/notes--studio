@@ -5,13 +5,17 @@
 
 import * as store from "./store.js";
 import { startTimer, pauseTimer, resetTimer, setPhaseMinutes, stopTicking, elapsedNow, phaseInfo } from "./timer.js";
-import { createSpeechController } from "./speech.js";
+import {
+  createSpeechController, onModelState, getModelState, prewarmIsAllowed,
+} from "./speech.js";
 import { buildMarkdown, buildJson, download, copyText, sessionFilename } from "./export.js";
 import { NOTE_FIELD_IDS } from "./fields.js";
 import { spriteDataUri } from "./sprites.js";
+import { fractions as timerFractions } from "./timer.js";
+import { createSmoother } from "./smooth.js";
 import {
-  mountShell, renderTimer, renderRoster, renderNotes, renderSettings, rosterSignature,
-  celebrate, clearCelebration, toast,
+  mountShell, renderTimer, paintTimer, renderRoster, renderNotes, renderSettings,
+  renderModelStatus, rosterSignature, celebrate, clearCelebration, toast,
 } from "./render.js";
 
 // Pixel cursors straight from the sticker sheet. Hotspots sit on the arrow tip
@@ -32,13 +36,73 @@ const speech = createSpeechController({
 });
 speech.setMode(store.getState().settings.sttMode);
 
+// --- timer motion ----------------------------------------------------------
+//
+// The ring and the progress bar are the only things worth interpolating: they
+// represent a value that changes every frame, but the store only notifies four
+// times a second, so bound directly they visibly step. Everything else in the
+// interface is a discrete state change and stays snappy on purpose.
+
+const motion = createSmoother(paintSmoothedTimer, { rate: 0.2 });
+
+function paintSmoothedTimer() {
+  const state = store.getState();
+  // While the clock runs the target keeps moving, so it is recomputed every
+  // frame; otherwise the cached target is still exact.
+  if (state.timer.running) retargetTimer(state.timer);
+  paintTimer(refs, state, {
+    ring: motion.get("ring"),
+    progress: motion.get("progress"),
+  });
+}
+
+function retargetTimer(timer) {
+  const { ring, progress } = timerFractions(timer);
+  if (timer.running) {
+    motion.to("ring", ring);
+    motion.to("progress", progress);
+  } else {
+    // A paused, reset, or restored timer is an exact value. Easing toward it
+    // would display a number that is not true.
+    motion.snap("ring", ring);
+    motion.snap("progress", progress);
+  }
+}
+
+// --- speech model ----------------------------------------------------------
+
+let modelHideTimer = null;
+
+onModelState((model) => {
+  renderModelStatus(refs, model);
+  clearTimeout(modelHideTimer);
+  // The chip reports activity. Once the download has settled it has nothing
+  // left to say, and a permanent badge in the footer is exactly the noise this
+  // is meant to avoid. Settings keeps the durable answer.
+  const settleMs = model.status === "ready" ? 5000 : model.status === "error" ? 8000 : 0;
+  if (settleMs > 0) {
+    modelHideTimer = setTimeout(() => {
+      refs.modelStatus.hidden = true;
+    }, settleMs);
+  }
+});
+
+// Downloading the weights up front means the first recording is not spent
+// waiting for ~75 MB. It is speculative work, so it never blocks or complains.
+function maybePrewarmModel() {
+  if (!prewarmIsAllowed()) return;
+  speech.prewarm();
+}
+
 // --- initial render --------------------------------------------------------
 
 const initial = store.getState();
 renderTimer(refs, initial);
 renderRoster(refs, initial);
 renderNotes(refs, initial);
+retargetTimer(initial.timer);
 let rosterSig = rosterSignature(initial);
+maybePrewarmModel();
 
 // --- store subscription ----------------------------------------------------
 
@@ -48,6 +112,7 @@ let prevFinished = false;
 store.subscribe((next) => {
   if (next.timer !== prev.timer) {
     renderTimer(refs, next);
+    retargetTimer(next.timer);
     reactToTimer(prev.timer, next.timer);
   }
 
@@ -72,7 +137,10 @@ store.subscribe((next) => {
   }
 
   if (next.settings !== prev.settings) {
-    if (next.settings.sttMode !== prev.settings.sttMode) speech.setMode(next.settings.sttMode);
+    if (next.settings.sttMode !== prev.settings.sttMode) {
+      speech.setMode(next.settings.sttMode);
+      if (next.settings.sttMode === "whisper") maybePrewarmModel();
+    }
     // Rebuild only while the dialog is open; otherwise it renders on open.
     if (!refs.settingsModal.hidden) renderSettings(refs, next);
     markSaving();
@@ -350,6 +418,7 @@ let settingsReturnFocus = null;
 function openSettings() {
   closeExportMenu();
   renderSettings(refs, store.getState());
+  renderModelStatus(refs, getModelState());
   // Fall back to the Settings button when nothing meaningful had focus (for
   // example the dialog was opened programmatically).
   const active = document.activeElement;

@@ -10,12 +10,12 @@ Everything runs in the browser on your device. No account, no server, no build s
 - **Visual timer** — a 60-minute countdown split into Warm Up / Main Activity / Wrap-up phases, with a progress ring and a low-time warning. Phase durations are configurable.
 - **Focused notes** — two clearly separated areas per student: **Warm Up** and **Main Activity** (plus an optional **Closing** field you can enable in Settings).
 - **Speech-to-text** — transcribe into any notes field:
-  - **Whisper (local)** — recommended. Runs fully on-device with punctuation; the model (~75 MB) downloads once and is then cached.
+  - **Whisper (local)** — recommended. Runs fully on-device with punctuation; the model (~75 MB) downloads once, in the background, and is then cached. Its progress shows quietly in the footer while it runs, and in Settings afterwards.
   - **Browser (online)** — zero download, but audio is processed by a third-party speech service and is less accurate.
 - **Export** — copy Markdown, or download `.md` / `.json` backups.
 - **Local-first & offline** — a service worker caches the app shell so it works offline after the first visit; installable via "Add to Home Screen".
 - **Mobile** — responsive layout with 44px touch targets, safe on a phone at the desk.
-- **Feels alive** — a pixel-sticker interface with press-and-release buttons, a colour-coded phase timer, a heart health-bar for progress, and confetti when the lesson is up.
+- **Feels alive** — a pixel-sticker interface with press-and-release buttons, a colour-coded phase timer, a heart health-bar for progress, and confetti when the lesson is up. The timer ring and progress bar are interpolated per animation frame, so they glide instead of ticking.
 
 ## Getting started
 
@@ -89,6 +89,7 @@ The `.github/`, `tests/`, and `scripts/` directories are development-only and do
 │   ├── render.js         # DOM construction (region-scoped)
 │   ├── fields.js         # the shared note-field definition
 │   ├── sprites.js        # pixel-art stickers, defined as character grids
+│   ├── smooth.js         # frame-driven interpolation for the timer
 │   └── dom.js            # small DOM + SVG-icon helpers
 ├── tests/                # unit + integrity tests (node:test)
 └── scripts/smoke.mjs     # end-to-end browser smoke test

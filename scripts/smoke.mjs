@@ -247,6 +247,15 @@ async function run({ baseUrl, devtoolsPort }) {
 
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
+
+  // Never pull the ~75 MB speech model in a test run. Blocking the CDN also
+  // exercises the case that matters most: the app must stay usable when the
+  // download cannot happen.
+  await cdp.send("Network.enable");
+  await cdp.send("Network.setBlockedURLs", {
+    urls: ["*cdn.jsdelivr.net/*", "*huggingface.co/*", "*hf.co/*"],
+  });
+
   await cdp.send("Page.navigate", { url: baseUrl });
   await cdp.waitFor("document.readyState === 'complete'", "page load");
   await cdp.waitFor("document.querySelector('#app .app')", "the app to mount");
@@ -629,6 +638,111 @@ async function run({ baseUrl, devtoolsPort }) {
     "the timer is restored paused, not running",
     await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').textContent.trim();"),
     "Start"
+  );
+
+  // -- smoothing -----------------------------------------------------------
+  console.log("\nInterpolated timer");
+  // A 6-second lesson, so a frame's worth of progress is actually measurable.
+  // The original phases are restored below.
+  await cdp.eval(`
+    const store = await import("./src/store.js");
+    window.__savedPhases = store.getState().timer.phases.map(p => ({ ...p }));
+    store.setPhaseSeconds("warmup", 6);
+    store.setPhaseSeconds("main", 0);
+    store.setPhaseSeconds("wrapup", 0);
+  `);
+  await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').click();");
+  await sleep(80);
+
+  // The store notifies every 250ms. Sampling inside that window proves the
+  // ring and bar are driven per frame rather than stepping with the store.
+  const samples = await cdp.eval(`
+    const ring = document.querySelector(".ring-fill");
+    const fill = document.querySelector(".progress-fill");
+    const rings = [], bars = [];
+    for (let i = 0; i < 6; i++) {
+      rings.push(parseFloat(getComputedStyle(ring).strokeDashoffset));
+      // Inline style, not computed style: the percentage is far more precise
+      // than the rounded pixel value the layout engine reports.
+      bars.push(parseFloat(fill.style.width));
+      await new Promise(r => requestAnimationFrame(() => setTimeout(r, 34)));
+    }
+    return { rings, bars };
+  `);
+
+  const distinct = (list) => new Set(list.map((n) => n.toFixed(4))).size;
+  report.check(
+    "the ring is redrawn between store ticks, not stepped",
+    distinct(samples.rings) >= 4,
+    samples.rings.map((n) => n.toFixed(2)).join(", ")
+  );
+  report.check(
+    "the progress bar is interpolated on the same clock",
+    distinct(samples.bars) >= 4,
+    samples.bars.map((n) => n.toFixed(3)).join(", ")
+  );
+  report.check(
+    "both advance monotonically",
+    samples.rings.every((n, i) => i === 0 || n >= samples.rings[i - 1]) &&
+      samples.bars.every((n, i) => i === 0 || n >= samples.bars[i - 1])
+  );
+
+  await cdp.eval("return document.querySelector('[data-action=\"start-pause\"]').click();");
+  await cdp.eval("return document.querySelector('[data-action=\"reset\"]').click();");
+  await sleep(120);
+  report.check(
+    "resetting snaps the ring back exactly, without easing",
+    await cdp.eval(`
+      const ring = document.querySelector(".ring-fill");
+      return Math.abs(parseFloat(getComputedStyle(ring).strokeDashoffset)) < 0.5;
+    `)
+  );
+  report.check(
+    "the clock text is never interpolated, only the graphics",
+    await cdp.eval(`
+      const store = await import("./src/store.js");
+      return document.querySelector(".timer-remaining").textContent === "0:06";
+    `)
+  );
+
+  await cdp.eval(`
+    const store = await import("./src/store.js");
+    for (const phase of window.__savedPhases) store.setPhaseSeconds(phase.id, phase.seconds);
+  `);
+
+  // -- background model download -------------------------------------------
+  console.log("\nBackground model download");
+  const modelInfo = await cdp.eval(`
+    const chip = document.querySelector("#model-status");
+    return {
+      exists: !!chip,
+      status: (await import("./src/speech.js")).getModelState().status,
+    };
+  `);
+  report.check("the model status chip exists", modelInfo.exists);
+  report.check(
+    "the download is started at boot, unwatched",
+    ["loading", "error", "ready"].includes(modelInfo.status),
+    `status: ${modelInfo.status}`
+  );
+  report.check(
+    "a failed download is reported quietly rather than thrown",
+    await cdp.eval(`
+      const chip = document.querySelector("#model-status");
+      return !chip.classList.contains("is-loading") || !!chip.querySelector(".model-bar");
+    `)
+  );
+  report.check(
+    "the settings dialog explains the model state",
+    await cdp.eval(`
+      const store = await import("./src/store.js");
+      document.querySelector('[data-action="settings"]').click();
+      await new Promise(r => setTimeout(r, 60));
+      const detail = document.querySelector("#model-detail");
+      const ok = !!detail && detail.textContent.trim().length > 0;
+      document.querySelector('[data-action="close-settings"]').click();
+      return ok;
+    `)
   );
 
   // -- celebration ---------------------------------------------------------

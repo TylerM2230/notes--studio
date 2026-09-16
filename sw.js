@@ -6,7 +6,7 @@
 // transformers.js module and the Whisper model weights — are left untouched;
 // transformers.js caches model weights itself in the browser's Cache Storage.
 
-const CACHE_NAME = "lesson-notes-v4";
+const CACHE_NAME = "lesson-notes-v5";
 
 const ASSETS = [
   "./",
@@ -23,6 +23,7 @@ const ASSETS = [
   "./src/dom.js",
   "./src/fields.js",
   "./src/sprites.js",
+  "./src/smooth.js",
 ];
 
 self.addEventListener("install", (event) => {

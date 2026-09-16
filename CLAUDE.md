@@ -22,20 +22,22 @@ ES modules require a web server (they do not work over `file://`). `node --check
 
 - **`main.js`** — bootstrap and event wiring. Thin by design: it mounts the shell, subscribes to the store, and delegates DOM events via `data-action` attributes.
 - **`store.js`** — single source of truth plus `localStorage` persistence and all domain actions (roster, notes, settings, timer configuration). Every `update()` emits to subscribers and schedules a debounced save. Saved data is untrusted and normalized on load.
-- **`timer.js`** — phase math and a wall-clock timer controller. Time derives from `Date.now()` (not tick counting), so it stays accurate when the tab is backgrounded.
-- **`speech.js`** — speech-to-text with two backends: local Whisper (`transformers.js` + `onnx-community/whisper-base.en`) and the browser's Web Speech API. Whisper requires 16 kHz mono `Float32Array` audio; the resampling helpers are exported for tests.
+- **`timer.js`** — phase math and a wall-clock timer controller. Time derives from `Date.now()` (not tick counting), so it stays accurate when the tab is backgrounded. `fractions()` derives the ring and progress values together so they can never disagree.
+- **`speech.js`** — speech-to-text with two backends: local Whisper (`transformers.js` + `onnx-community/whisper-base.en`) and the browser's Web Speech API. Whisper requires 16 kHz mono `Float32Array` audio; the resampling helpers are exported for tests. The ~75 MB model download is started at boot and its progress is observable through `onModelState`.
 - **`export.js`** — Markdown/JSON assembly, clipboard copy, and file download.
 - **`render.js`** — all DOM construction, split into region-scoped renderers (`renderTimer`, `renderRoster`, `renderNotes`, `renderSettings`) plus `rosterSignature`, the cheap key used to decide whether the roster needs rebuilding.
 - **`fields.js`** — the single definition of the note fields (id, label, placeholder, gating setting) shared by the store, renderer, and controller.
 - **`sprites.js`** — the pixel stickers, defined as character grids and rendered to crisp SVG rects. The app's whole visual language lives here.
+- **`smooth.js`** — a frame-driven interpolation (LERP) loop. CSS transitions animate between two states; this follows a target that keeps moving.
 - **`dom.js`** — `el()` element factory and inline SVG line icons.
 
 ### Key design rules
 
-- **Region-scoped rendering.** A region is rebuilt only when what it displays changes. The notes textareas are rebuilt only when the active student or the visible field set changes — never on a keystroke or a timer tick — and the roster is rebuilt only when `rosterSignature` changes, which keeps focus and cursor position intact.
+- **Region-scoped rendering.** A region is rebuilt only when what it displays changes. The timer is the clearest case: `renderTimer` builds the skeleton only when the phase shape changes, and `paintTimer` writes just the properties that move. Rebuilding it on every store tick would throw away the DOM nodes the interpolation loop is animating. The notes textareas are rebuilt only when the active student or the visible field set changes — never on a keystroke or a timer tick — and the roster is rebuilt only when `rosterSignature` changes, which keeps focus and cursor position intact.
 - **Single source of truth.** The store owns state; components never hold parallel copies. The timer's `elapsedMs` is committed only on pause/reset/finish, while `startedAt` + `tickAt` drive live rendering during a run.
 - **Local-first.** No runtime CDN for the UI. The only external resource is transformers.js and the Whisper model, loaded lazily on first voice use and cached (transformers.js caches model weights itself).
 - **Host-agnostic paths.** Every path is relative so the app works from a GitHub Pages subdirectory. `assets.test.js` fails the build on a root-absolute reference.
+- **Interpolate continuously-changing values; snap discrete ones.** `smooth.js` drives the timer ring and progress bar per animation frame, so they follow a clock that never stops moving. Buttons, hover states, and menus are deliberately excluded — easing a state change makes the interface feel soft rather than mechanical. The clock *text* is also never interpolated: it is always painted from the true value, so the readout cannot lie to look smooth.
 - **The `hidden` attribute must win.** `styles.css` declares `[hidden] { display: none !important }`. Without it, class rules that set `display` (such as `.modal { display: flex }`) outrank the user agent's `[hidden]` rule and dialogs stay visible on every load.
 
 ## State shape
@@ -67,6 +69,14 @@ The visual language is a **sticker sheet**: chunky 1-bit outlines, flat bright f
 
 Celebration (confetti + banner) fires when the timer reaches zero, and is cleared on reset. Phase-change toasts are gated on `timer.running`: rewinding with Reset is not a phase change worth announcing.
 
+## Background model download
+
+`speech.prewarm()` starts the Whisper download at boot when the mode is `whisper`. It is speculative work: failures are silent, and the error surfaces only when the user actually asks for a transcription.
+
+- `prewarmIsAllowed()` skips the download when the Network Information API reports `saveData`. Browsers without that API get the download.
+- Progress is aggregated across files via `aggregateProgress()` / `mergeProgress()`. Per-file counters are clamped to the largest value seen, because the loader discovers files as it goes and a smaller total would drag the bar backwards.
+- `onModelState()` feeds two places: a footer chip (the activity report) and a line under the Whisper option in Settings (the durable answer). The chip confirms a finished download for five seconds, then withdraws — a permanent badge would be the noise the design is trying to avoid.
+
 ## Testing
 
 Two layers, both dependency-free (`node:test` plus a raw DevTools-protocol client):
@@ -79,6 +89,8 @@ npm run verify        # both
 
 **Unit tests (`tests/`).** `store.test.js` and `store-restore.test.js` cover roster/notes/settings actions and the normalization of untrusted saved data; `timer.test.js` uses the runner's fake clock; `export.test.js`, `fields.test.js`, and `speech.test.js` cover formatting and the pure audio helpers. `store-restore.test.js` re-imports the store with a cache-busting query so each case gets a fresh module instance — state is captured at import time.
 
+**Smoothing tests (`tests/smooth.test.js`).** The LERP loop runs against a hand-cranked frame scheduler, so easing is deterministic: monotonic approach, identical distance covered at 30Hz and 60Hz, clamping after a long gap, and no easing at all under reduced motion.
+
 **Sprite tests (`tests/sprites.test.js`).** The pixel grids are hand-authored, so these assert every row of every grid is the same width, uses only defined palette characters, and actually draws something.
 
 **Integrity tests (`tests/assets.test.js`).** These read the shipped files and assert the invariants that otherwise only surface at runtime: every file referenced by `index.html` exists, every module is listed in the service-worker cache, no path is root-absolute, the manifest is valid, every `.js` file parses, and `styles.css` keeps its `[hidden]` override.
@@ -86,6 +98,8 @@ npm run verify        # both
 **Smoke test (`scripts/smoke.mjs`).** Serves the app, launches headless Chrome, connects over CDP, and drives the real UI: styling applied, stickers in the SVG namespace, custom cursors, animations running, the settings dialog closed on load, timer countdown, roster/notes/persistence, focus handling, mobile layout at 390×844, dark mode, the completion celebration, toasts, and service-worker registration.
 
 Assertions about colour are deliberately palette-agnostic (luminance and difference between themes) so a re-skin does not break them.
+
+The smoke run blocks the model CDN, both to avoid pulling 75 MB and because a blocked download is the case most worth asserting: the app must stay usable and report the failure quietly.
 
 When adding a module, remember to add it to `sw.js` `ASSETS` — a test enforces this.
 
